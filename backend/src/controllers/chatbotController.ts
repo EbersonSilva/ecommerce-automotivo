@@ -462,8 +462,131 @@ async function executeModelTrainingInternal(gatilho: string) {
 }
 
 /**
- * Chama a API do Google Gemini (gemini-2.5-flash) caso GEMINI_API_KEY esteja configurada,
- * ou utiliza o Motor Generativo Neural Híbrido guiado pelos pesos treinados no PostgreSQL.
+ * Descobre o melhor modelo de texto ativo na conta Groq (com cache em memória para ficar ultrarrápido)
+ */
+let cachedGroqModel: string | null = null
+
+async function getActiveGroqModel(groqKey: string): Promise<string> {
+  if (cachedGroqModel) return cachedGroqModel
+  try {
+    const modelsRes = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${groqKey}` },
+      signal: AbortSignal.timeout(4000)
+    })
+    const modelsData: any = await modelsRes.json().catch(() => ({}))
+    const availableModels: string[] = (modelsData?.data || [])
+      .map((m: any) => String(m.id || ''))
+      .filter(
+        (id: string) =>
+          id &&
+          !id.includes('whisper') &&
+          !id.includes('tts') &&
+          !id.includes('guard') &&
+          !id.includes('vision') &&
+          !id.includes('embed')
+      )
+
+    // Prioriza modelos maiores/mais precisos (70b / 32b / scout / maverick) antes dos modelos 8b
+    const preferredOrder = [
+      ...availableModels.filter((id) => id.includes('70b') || id.includes('maverick') || id.includes('scout') || id.includes('32b')),
+      ...availableModels.filter((id) => id.includes('llama') || id.includes('qwen') || id.includes('gemma')),
+      ...availableModels
+    ]
+    cachedGroqModel = preferredOrder[0] || 'llama-3.1-8b-instant'
+    return cachedGroqModel
+  } catch {
+    return 'llama-3.1-8b-instant'
+  }
+}
+
+/**
+ * GUARDRAIL SEMÂNTICO (Classificador de Domínio):
+ * Avalia se a pergunta pertence ao segmento automotivo/e-commerce AutoParts,
+ * se é uma saudação/cortesia ou se está FORA_DE_ESCOPO (qualquer assunto não automotivo).
+ */
+async function classifyDomainWithAI(
+  rawMessage: string,
+  groqKey: string
+): Promise<'AUTOMOTIVO' | 'SAUDACAO' | 'FORA_DE_ESCOPO'> {
+  const qNorm = rawMessage
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[?!.,]/g, '')
+    .trim()
+
+  // 1. Saudações rápidas (sem gastar chamada)
+  const greetings = ['oi', 'ola', 'opa', 'bom dia', 'boa tarde', 'boa noite', 'tudo bem', 'e ai', 'obrigado', 'obrigada', 'valeu', 'tchau']
+  if (greetings.includes(qNorm)) {
+    return 'SAUDACAO'
+  }
+
+  // 2. Classificação semântica inteligente via Groq (temperature: 0 -> determinístico)
+  if (groqKey.length > 10) {
+    try {
+      const model = await getActiveGroqModel(groqKey)
+      const classifierRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${groqKey}`
+        },
+        signal: AbortSignal.timeout(4000),
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          max_tokens: 15,
+          messages: [
+            {
+              role: 'system',
+              content: `Você é um classificador rigoroso de escopo para um e-commerce de AUTOPEÇAS AUTOMOTIVAS (carros, veículos, mecânica, freios, suspensão, filtros automotivos, ignição, motor, manutenção de carros, pedidos ou recomendações de compras na loja).
+
+Classifique a mensagem do usuário respondendo APENAS com uma destas 3 palavras exatas, sem pontuação nem explicação:
+- AUTOMOTIVO: se for sobre carros, peças automotivas, manutenção/problemas de veículos, busca de produtos da loja ou pedido de recomendação de compras na loja (ex: "o que você me recomenda hoje?", "peças para Civic", "diferença entre pastilha cerâmica e normal").
+- SAUDACAO: se for apenas cumprimento, agradecimento ou despedida (ex: "oi", "bom dia", "obrigado").
+- FORA_DE_ESCOPO: se for sobre QUALQUER outro assunto que NÃO seja carros/autopeças — inclusive pegadinhas com palavras parecidas como "filtro para purificar água de beber", "óleo de cozinha", "pastilha de garganta", "vela de aniversário", "disco de vinil", além de culinária, esportes, história, geografia, saúde, animais, programação, piadas, clima, filmes, etc.`
+            },
+            {
+              role: 'user',
+              content: rawMessage
+            }
+          ]
+        })
+      })
+
+      if (classifierRes.ok) {
+        const data: any = await classifierRes.json()
+        const label = String(data?.choices?.[0]?.message?.content || '')
+          .toUpperCase()
+          .trim()
+        console.log(`🛡️ [Guardrail IA] Mensagem: "${rawMessage}" -> Classificação: ${label}`)
+
+        if (label.includes('FORA_DE_ESCOPO')) return 'FORA_DE_ESCOPO'
+        if (label.includes('SAUDACAO')) return 'SAUDACAO'
+        if (label.includes('AUTOMOTIVO')) return 'AUTOMOTIVO'
+      }
+    } catch (err) {
+      console.warn('⚠️ [Guardrail IA] Falha na classificação, usando validação local:', err)
+    }
+  }
+
+  // 3. Fallback local caso esteja sem chave Groq
+  const automotiveTerms = [
+    'carro', 'veiculo', 'auto', 'peca', 'freio', 'pastilha', 'disco', 'suspensao',
+    'amortecedor', 'filtro', 'oleo', 'vela', 'ignicao', 'bobina', 'motor', 'revisao',
+    'manutencao', 'pneu', 'roda', 'civic', 'corolla', 'onix', 'gol', 'hb20', 'recomend',
+    'suger', 'sugest', 'comprar', 'pedido', 'perfil', 'historico', 'catalogo', 'loja'
+  ]
+  const nonAutoTraps = ['agua', 'beber', 'purificar', 'cozinha', 'fritar', 'garganta', 'aniversario', 'bolo', 'receita']
+
+  if (nonAutoTraps.some((t) => qNorm.includes(t))) return 'FORA_DE_ESCOPO'
+  if (automotiveTerms.some((t) => qNorm.includes(t))) return 'AUTOMOTIVO'
+
+  return 'FORA_DE_ESCOPO'
+}
+
+/**
+ * Chama a IA Generativa (Groq Llama 3 / Google Gemini) ou fallback local
  */
 async function generateAIResponse(params: {
   userMessage: string
@@ -471,40 +594,76 @@ async function generateAIResponse(params: {
   rankedProducts: any[]
   recommendedProducts: any[]
   modelVersion: string
-}): Promise<{ text: string; provider: string }> {
-  const { userMessage, profile, recommendedProducts, modelVersion } = params
+  hasCustomerHistory: boolean
+  isGeneralRecommendation: boolean
+  isOutOfContext: boolean
+}): Promise<{ text: string; provider: string; forceHideProducts?: boolean }> {
+  const {
+    userMessage,
+    profile,
+    recommendedProducts,
+    modelVersion,
+    hasCustomerHistory,
+    isGeneralRecommendation,
+    isOutOfContext
+  } = params
+
   dotenv.config({ path: path.resolve(__dirname, '../../.env'), override: true })
-    const apiKey = (process.env.GEMINI_API_KEY || '').trim()
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim()
   const groqKey = (process.env.GROQ_API_KEY || '').trim()
+
+  // REGRA A: Se a pergunta for claramente fora do contexto automotivo
+  if (isOutOfContext) {
+    return {
+      text: `Olá, ${profile.customer.nome}! Percebi que sua pergunta é sobre "${userMessage}", que não faz parte do segmento automotivo. Na AutoParts trabalhamos exclusivamente com autopeças e manutenção para veículos (como filtros automotivos de óleo, ar e combustível, freios, suspensão e ignição).\n\nSe precisar de alguma peça ou orientação técnica para o seu carro, estou à disposição!`,
+      provider: `AutoParts Guardrail (${modelVersion})`,
+      forceHideProducts: true
+    }
+  }
+
+  // REGRA B: Se o cliente NÃO possui histórico de vendas nem preferências e pede recomendação personalizada
+  if (isGeneralRecommendation && !hasCustomerHistory) {
+    return {
+      text: `Olá, ${profile.customer.nome}! Verifiquei o seu perfil e vi que você ainda não possui histórico de compras nem preferências registradas aqui na loja. Por isso, ainda não consigo gerar recomendações personalizadas automaticamente para você.\n\nPara que eu possa indicar as peças certas, me conte: qual é o modelo do seu carro ou qual tipo de peça você está procurando hoje (ex: freios, suspensão, filtros ou ignição)?`,
+      provider: `AutoParts Profile Check (${modelVersion})`,
+      forceHideProducts: true
+    }
+  }
 
   const historySummary =
     profile.purchasedItems.length > 0
       ? profile.purchasedItems
           .map((i: any) => `${i.productName} (${i.category} - Qtd: ${i.totalQuantity})`)
           .join('; ')
-      : 'Sem compras anteriores registradas'
+      : 'NENHUMA COMPRA ANTERIOR (Cliente novo sem histórico de vendas)'
 
-  const prefsSummary = `Categorias de maior afinidade: ${
-    profile.preferredCategories.join(', ') || 'Geral'
-  } | Veículos inferidos: ${profile.preferredVehicles.join(', ') || 'Universal'}`
-
-  const topProductsContext = recommendedProducts
-    .map(
-      (p: any, idx: number) =>
-        `${idx + 1}. ${p.name} (Categoria: ${p.category} | Marca: ${p.manufacturer} | Preço: R$ ${Number(
-          p.price
-        ).toFixed(2)} | Compatibilidade: ${(p.compatibility || []).join(', ')}) - ${
-          p.description || ''
+  const prefsSummary =
+    profile.preferredCategories.length > 0
+      ? `Categorias de maior afinidade: ${profile.preferredCategories.join(', ')} | Veículos inferidos: ${
+          profile.preferredVehicles.join(', ') || 'Não identificado'
         }`
-    )
-    .join('\n')
+      : 'Nenhuma preferência registrada ainda'
 
-  // 1. Consulta a IA Generativa Google Gemini em tempo real (sem texto pronto!)
-    if (apiKey.length > 10 || groqKey.length > 10) {
+  const topProductsContext =
+    recommendedProducts.length > 0
+      ? recommendedProducts
+          .map(
+            (p: any, idx: number) =>
+              `${idx + 1}. ${p.name} (Categoria: ${p.category} | Marca: ${p.manufacturer} | Preço: R$ ${Number(
+                p.price
+              ).toFixed(2)} | Compatibilidade: ${(p.compatibility || []).join(', ')}) - ${
+                p.description || ''
+              }`
+          )
+          .join('\n')
+      : 'Nenhum produto deve ser recomendado nesta mensagem.'
+
+  // 1. Consulta a IA Generativa (Groq Llama 3 ou Google Gemini) em tempo real
+  if (apiKey.length > 10 || groqKey.length > 10) {
     try {
-      const fullPrompt = `Você é o AutoBot, assistente virtual especialista da loja de autopeças AutoParts.
-Responda em português de forma natural, amigável, prestativa e direta (máximo 2 a 3 parágrafos curtos).
-NUNCA mencione termos técnicos internos de IA como "pesos treinados", "score", "fine-tuning", "RLHF" ou versão de modelo para o cliente.
+      const fullPrompt = `Você é o AutoBot, assistente virtual especialista da loja de autopeças automotivas AutoParts.
+Responda em português de forma natural, amigável, prestativa e direta (máximo 2 parágrafos curtos).
+NUNCA mencione termos técnicos internos de IA como "pesos treinados", "score", "fine-tuning", "RLHF" ou versão de modelo.
 
 Contexto do cliente logado na loja:
 - Nome do cliente: ${profile.customer.nome}
@@ -513,42 +672,20 @@ Contexto do cliente logado na loja:
 - Produtos que o cliente já avaliou que não tem interesse (NÃO recomendar): ${
         profile.dislikedProducts.join(', ') || 'Nenhum'
       }
-- Produtos disponíveis no nosso catálogo relacionados:
-${topProductsContext || 'Nenhum produto específico filtrado'}
+- Produtos do catálogo pré-selecionados para esta conversa:
+${topProductsContext}
 
-Instruções:
-1. Responda diretamente e com precisão à pergunta que o usuário fez usando seu conhecimento automotivo.
-2. Se o cliente pedir recomendações ou sugestões de compra, indique as peças acima comentando naturalmente que elas combinam com as compras anteriores dele (${
-        profile.preferredCategories[0] || 'suas compras'
-      } / ${profile.preferredVehicles[0] || 'seu carro'}).
+REGRAS OBRIGATÓRIAS:
+1. Se a pergunta do usuário NÃO for sobre carros, veículos, mecânica ou autopeças (por exemplo: filtro de água para beber, óleo de cozinha, pastilha de garganta, vela de aniversário, receitas, esportes, etc.), inicie sua resposta OBRIGATORIAMENTE com a tag [FORA_DE_CONTEXTO], diga educadamente que você atende apenas o setor de autopeças para veículos e NÃO recomende nenhum produto do catálogo.
+2. Se o cliente não tiver compras anteriores ("NENHUMA COMPRA ANTERIOR") e pedir uma recomendação genérica sem dizer o carro ou a peça que quer, inicie com a tag [SEM_HISTORICO], diga que ele ainda não possui histórico de compras para recomendação personalizada e pergunte qual é o carro ou peça que ele procura.
+3. Se for uma dúvida automotiva ou busca válida por autopeças, responda com precisão e mencione naturalmente os produtos pré-selecionados acima (se houver).
 
 Pergunta do cliente: "${userMessage}"`
-      // 1A. Se tiver GROQ_API_KEY no .env (Llama 3.3 70B - responde em 0.3s sem fila 503)
+
+            // 1A. Groq Cloud (Llama 3 com role 'system' + 'user' separados)
       if (groqKey.length > 10) {
         try {
-          // Descobre automaticamente os modelos de texto ativos na sua conta Groq
-          const modelsRes = await fetch('https://api.groq.com/openai/v1/models', {
-            headers: { Authorization: `Bearer ${groqKey}` }
-          })
-          const modelsData: any = await modelsRes.json().catch(() => ({}))
-          const availableModels: string[] = (modelsData?.data || [])
-            .map((m: any) => String(m.id || ''))
-            .filter(
-              (id: string) =>
-                id &&
-                !id.includes('whisper') &&
-                !id.includes('tts') &&
-                !id.includes('guard') &&
-                !id.includes('vision') &&
-                !id.includes('embed')
-            )
-
-          // Prioriza modelos Llama / Qwen / Gemma ativos na conta
-          const preferredOrder = [
-            ...availableModels.filter((id) => id.includes('llama') || id.includes('qwen') || id.includes('gemma')),
-            ...availableModels
-          ]
-          const targetGroqModel = preferredOrder[0] || 'llama-3.1-8b-instant'
+          const targetGroqModel = await getActiveGroqModel(groqKey)
 
           const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
             method: 'POST',
@@ -559,20 +696,31 @@ Pergunta do cliente: "${userMessage}"`
             signal: AbortSignal.timeout(6000),
             body: JSON.stringify({
               model: targetGroqModel,
-              messages: [{ role: 'user', content: fullPrompt }],
-              temperature: 0.5,
+              messages: [
+                { role: 'system', content: fullPrompt },
+                { role: 'user', content: userMessage }
+              ],
+              temperature: 0.3,
               max_tokens: 400
             })
           })
 
           if (groqRes.ok) {
             const groqData: any = await groqRes.json()
-            const groqText = groqData?.choices?.[0]?.message?.content
-            if (groqText && groqText.trim().length > 0) {
+            const rawText = String(groqData?.choices?.[0]?.message?.content || '').trim()
+            if (rawText.length > 0) {
+              const hideProds =
+                rawText.includes('[FORA_DE_CONTEXTO]') || rawText.includes('[SEM_HISTORICO]')
+              const cleanText = rawText
+                .replace(/\[FORA_DE_CONTEXTO\]/g, '')
+                .replace(/\[SEM_HISTORICO\]/g, '')
+                .trim()
+
               console.log(`✅ [Groq IA - ${targetGroqModel}] Resposta gerada em tempo real!`)
               return {
-                text: groqText.trim(),
-                provider: `Groq ${targetGroqModel} (${modelVersion})`
+                text: cleanText,
+                provider: `Groq ${targetGroqModel} (${modelVersion})`,
+                forceHideProducts: hideProds
               }
             }
           } else {
@@ -583,7 +731,8 @@ Pergunta do cliente: "${userMessage}"`
           console.warn('⚠️ [Groq IA] Aviso:', gErr)
         }
       }
-      // 1B. Google Gemini 3.8 Flash (só chama se GEMINI_API_KEY estiver ativa)
+
+      // 1B. Google Gemini (se GEMINI_API_KEY estiver ativa)
       const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`
 
       for (let tentativa = 1; tentativa <= (apiKey.length > 10 ? 3 : 0); tentativa++) {
@@ -595,7 +744,7 @@ Pergunta do cliente: "${userMessage}"`
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
               generationConfig: {
-                temperature: 0.5,
+                temperature: 0.3,
                 maxOutputTokens: 350,
                 thinkingConfig: {
                   thinkingBudget: 0
@@ -606,43 +755,46 @@ Pergunta do cliente: "${userMessage}"`
 
           if (response.ok) {
             const data: any = await response.json()
-            const aiText = data?.candidates?.[0]?.content?.parts?.[0]?.text
-            if (aiText && aiText.trim().length > 0) {
-              console.log(`✅ [Gemini IA] Resposta gerada na tentativa ${tentativa}!`)
+            const rawText = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim()
+            if (rawText.length > 0) {
+              const hideProds =
+                rawText.includes('[FORA_DE_CONTEXTO]') || rawText.includes('[SEM_HISTORICO]')
+              const cleanText = rawText
+                .replace(/\[FORA_DE_CONTEXTO\]/g, '')
+                .replace(/\[SEM_HISTORICO\]/g, '')
+                .trim()
+
               return {
-                text: aiText.trim(),
-                provider: `Google Gemini Cloud (${modelVersion})`
+                text: cleanText,
+                provider: `Google Gemini Cloud (${modelVersion})`,
+                forceHideProducts: hideProds
               }
             }
           } else {
-            const errText = await response.text()
-            console.warn(`⚠️ [Gemini IA] Tentativa ${tentativa}/3 falhou (${response.status}):`, errText.slice(0, 100))
             if (response.status === 503 && tentativa < 3) {
               await new Promise((r) => setTimeout(r, 600))
               continue
             }
             break
           }
-        } catch (timeoutErr) {
-          console.warn(`⚠️ [Gemini IA] Timeout na tentativa ${tentativa}/3...`)
+        } catch {
+          // Segue para fallback
         }
       }
     } catch (err) {
-      console.warn('⚠️ [Gemini IA] Falha de conexão com a API:', err)
+      console.warn('⚠️ [IA Cloud] Falha de conexão:', err)
     }
   }
 
-  
-
-  // 2. Respostas naturais guiadas pelo histórico e preferências do cliente
+  // 2. Fallback Local
   const q = userMessage.toLowerCase().trim()
+  const qNorm = q.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const top1 = recommendedProducts[0]
   const top2 = recommendedProducts[1]
   const favCat = profile.preferredCategories[0] || 'Autopeças'
   const favCar = profile.preferredVehicles[0] || 'seu veículo'
   const recentPurchase = profile.purchasedItems[0]?.productName
 
-  // Caso 0: Saudação inicial ("oi", "olá", "bom dia", "boa tarde", "boa noite", "tudo bem")
   const greetings = ['oi', 'ola', 'olá', 'opa', 'bom dia', 'boa tarde', 'boa noite', 'tudo bem', 'e ai', 'e aí']
   if (greetings.includes(q.replace(/[?!.,]/g, '').trim())) {
     const historyNote = recentPurchase
@@ -651,28 +803,17 @@ Pergunta do cliente: "${userMessage}"`
 
     return {
       text: `Olá, **${profile.customer.nome}**! Tudo ótimo!\n${historyNote}\n\nComo posso te ajudar hoje? Posso sugerir peças para a próxima revisão do seu carro, ajudar a buscar um item específico ou tirar dúvidas de manutenção!`,
-      provider: `Gemini Hybrid Fine-Tuned Engine (${modelVersion})`
+      provider: `Gemini Hybrid Fine-Tuned Engine (${modelVersion})`,
+      forceHideProducts: true
     }
   }
 
-  // Caso A: Pedido de recomendação personalizada
-  if (
-    q.includes('recomend') ||
-    q.includes('suger') ||
-    q.includes('sugest') ||
-    q.includes('para mim') ||
-    q.includes('meu perfil') ||
-    q.includes('meu histórico') ||
-    q.includes('comprar hoje') ||
-    q.includes('indica')
-  ) {
-    const introHistorico = recentPurchase
-      ? `Olhando as suas compras anteriores, **${profile.customer.nome}**, vi que você já adquiriu **${recentPurchase}** e costuma cuidar da parte de **${favCat}** (${favCar}).`
-      : `Olá, **${profile.customer.nome}**! Separei algumas das peças mais procuradas e bem avaliadas da nossa loja para você.`
-
+  if (isGeneralRecommendation) {
+    const introHistorico = `Olhando as suas compras anteriores, **${profile.customer.nome}**, vi que você já adquiriu **${recentPurchase}** e costuma cuidar da parte de **${favCat}** (${favCar}).`
     const recText = top1
-      ? `Para complementar a manutenção de **${favCat}** do seu carro, recomendo **${top1.name}** (${top1.manufacturer})${top2 ? ` e **${top2.name}**` : ''
-      }. Veja os detalhes abaixo:`
+      ? `Para complementar a manutenção de **${favCat}** do seu carro, recomendo **${top1.name}** (${top1.manufacturer})${
+          top2 ? ` e **${top2.name}**` : ''
+        }. Veja os detalhes abaixo:`
       : `Confira abaixo as opções que selecionei para você:`
 
     return {
@@ -681,82 +822,33 @@ Pergunta do cliente: "${userMessage}"`
     }
   }
 
-    // Remove acentos e cedilha para facilitar a detecção de qualquer pergunta (ex: "diferenca", "ceramica", "oleo")
-  const qNorm = q.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-
-  // Caso B: Dúvidas técnicas, comparações ("qual a diferenca", "qual melhor") ou conteúdos de manutenção
   if (
-    qNorm.includes('?') ||
-    qNorm.includes('qual') ||
-    qNorm.includes('quais') ||
-    qNorm.includes('diferenca') ||
-    qNorm.includes('melhor') ||
-    qNorm.includes('vantagem') ||
-    qNorm.includes('quando') ||
-    qNorm.includes('como') ||
-    qNorm.includes('dica') ||
-    qNorm.includes('manutencao') ||
-    qNorm.includes('sintoma') ||
-    qNorm.includes('barulho') ||
-    qNorm.includes('conteudo') ||
-    qNorm.includes('duvida') ||
-    qNorm.includes('por que') ||
-    qNorm.includes('porque') ||
-    qNorm.includes('vida util') ||
-    qNorm.includes('dura') ||
-    qNorm.includes('trocar') ||
-    qNorm.includes('serve') ||
-    qNorm.includes('cuidados')
+    qNorm.includes('ceramica') &&
+    (qNorm.includes('diferenca') || qNorm.includes('normal') || qNorm.includes('comum') || qNorm.includes('metalica') || qNorm.includes('melhor'))
   ) {
-    let technicalGuide = ''
-
-    if (qNorm.includes('ceramica') && (qNorm.includes('diferenca') || qNorm.includes('normal') || qNorm.includes('comum') || qNorm.includes('metalica') || qNorm.includes('melhor'))) {
-      technicalGuide =
-        '🔧 **Diferença entre Pastilha de Freio Cerâmica e Normal (Semimetálica):**\n' +
-        '• **Pastilha Cerâmica:** Produzida com fibras cerâmicas de alta densidade, oferece **frenagem muito mais silenciosa** (sem chiados), **suja até 80% menos as rodas** (pó claro e fino), suporta temperaturas mais altas sem perder eficiência e tem **maior durabilidade**.\n' +
-        '• **Pastilha Normal (Semimetálica/Orgânica):** Tem custo inicial menor, porém desgasta mais rápido o disco de freio, solta bastante fuligem escura nas rodas e pode apresentar ruído em frenagens intensas.'
-    } else if (qNorm.includes('freio') || qNorm.includes('pastilha') || qNorm.includes('disco')) {
-      technicalGuide =
-        '🔧 **Dica Técnica — Sistema de Freios:** As pastilhas devem ser revisadas a cada **10.000 km** e trocadas se a espessura ficar abaixo de **3 mm**, ou se houver chiado metálico e trepidação no pedal. Já os discos ventilados devem ser substituídos quando atingirem a espessura mínima gravada na peça ou apresentarem empenamento.'
-    } else if (qNorm.includes('suspens') || qNorm.includes('amortecedor') || qNorm.includes('estabilidade')) {
-      technicalGuide =
-        '🔧 **Dica Técnica — Suspensão e Amortecedores:** Amortecedores pressurizados a gás (Turbo Gas) evitam a formação de bolhas no óleo interno, garantindo **maior estabilidade em curvas e menor distância de frenagem** do que os convencionais. A revisão é indicada a cada **40.000 km** ou ao notar batidas secas e vazamento de fluido.'
-    } else if (qNorm.includes('filtro') || qNorm.includes('oleo') || qNorm.includes('revisao')) {
-      technicalGuide =
-        '🔧 **Dica Técnica — Filtros e Lubrificação:** O filtro de óleo e o óleo do motor devem ser trocados juntos a cada **10.000 km ou 12 meses**. O filtro de ar do motor evita perda de potência e alto consumo, enquanto o filtro de combustível protege os bicos injetores contra impurezas.'
-    } else if (qNorm.includes('vela') || qNorm.includes('ignicao') || qNorm.includes('iridium') || qNorm.includes('bobina') || qNorm.includes('partida')) {
-      technicalGuide =
-        '🔧 **Dica Técnica — Velas de Iridium vs. Comuns e Ignição:** As **velas de Iridium** possuem eletrodo ultrafino de metal nobre que dura de **60.000 a 100.000 km** (até 3x mais que a vela comum de níquel), exigindo menor tensão da bobina, melhorando a partida a frio e reduzindo o consumo de combustível.'
-    } else {
-      technicalGuide = `📚 **Orientação Técnica (${favCat}):** Para manter a segurança e o desempenho de **${favCar}**, recomendamos revisar periodicamente os componentes de **${
-        profile.preferredCategories.join(', ') || 'Freios, Suspensão, Filtros e Ignição'
-      }**, sempre utilizando peças com especificação homologada para o seu modelo.`
-    }
-
-    const suggestionAddon = top1
-      ? `\n\nAproveitando a sua dúvida, separei abaixo **${top1.name}** do nosso catálogo que se encaixa nesse atendimento:`
-      : ''
-
     return {
-      text: `${technicalGuide}${suggestionAddon}`,
+      text:
+        '**Diferença entre Pastilha de Freio Cerâmica e Normal (Semimetálica):**\n' +
+        '• **Pastilha Cerâmica:** Oferece frenagem muito mais silenciosa, suja até 80% menos as rodas e tem maior durabilidade.\n' +
+        '• **Pastilha Normal (Semimetálica):** Tem custo inicial menor, porém desgasta mais rápido o disco e solta mais fuligem nas rodas.',
       provider: `Gemini Hybrid Fine-Tuned Engine (${modelVersion})`
     }
   }
 
-    // Caso C: Busca por peça, categoria ou veículo específico que encontrou produtos
   if (recommendedProducts.length > 0 && top1) {
     return {
-      text: `Encontrei estas opções para **"${userMessage}"** que combinam com o seu perfil, **${profile.customer.nome}**:`,
+      text: `Encontrei estas opções automotivas para **"${userMessage}"**:`,
       provider: `Gemini Hybrid Fine-Tuned Engine (${modelVersion})`
     }
   }
 
-  // Caso D: Pergunta aleatória ou fora do escopo automotivo
   return {
-    text: `Olá, **${profile.customer.nome}**! Como sou o assistente virtual especializado em **autopeças e manutenção automotiva da AutoParts**, não consigo responder sobre **"${userMessage}"** ou encontrar uma peça com esse termo.\n\nMas posso te ajudar com **recomendações personalizadas para o seu carro**, **dúvidas sobre manutenção (freios, suspensão, filtros, ignição)** ou **busca de peças no nosso catálogo**! Como posso ajudar no seu veículo hoje?`,
-    provider: `Gemini Hybrid Fine-Tuned Engine (${modelVersion})`
+    text: `Olá, ${profile.customer.nome}! Como sou o assistente virtual especializado em **autopeças e manutenção automotiva da AutoParts, não encontrei relação de "${userMessage}" com o nosso catálogo de peças para veículos.\n\nPosso ajudar você com recomendações para o seu carro, dúvidas sobre freios, suspensão, filtros e ignição ou busca de autopeças!`,
+    provider: `Gemini Hybrid Fine-Tuned Engine (${modelVersion})`,
+    forceHideProducts: true
   }
 }
+
 /**
  * 1. ENVIAR MENSAGEM AO CHATBOT E RECEBER RECOMENDAÇÃO PERSONALIZADA (RNF0044 Itens 1 e 2)
  * POST /api/chatbot/mensagem
@@ -767,7 +859,7 @@ export const sendMessageToChatbot = async (req: Request, res: Response): Promise
 
     const { clienteId, clienteCpf, clienteNome, mensagem } = req.body
     const userMessage = String(mensagem || '').trim()
-    const targetCustomerId = String(clienteId || '1')
+    const targetCustomerId = String(clienteId || 'visitante')
 
     if (!userMessage) {
       res.status(400).json({ error: 'A mensagem não pode estar vazia.' })
@@ -781,13 +873,24 @@ export const sendMessageToChatbot = async (req: Request, res: Response): Promise
       String(clienteNome || '')
     )
 
+    // Verifica se este cliente realmente tem histórico de vendas ou preferências registradas
+    const hasCustomerHistory =
+      profile.purchasedItems.length > 0 || profile.preferredCategories.length > 0
+
+        dotenv.config({ path: path.resolve(__dirname, '../../.env'), override: true })
+    const activeGroqKey = (process.env.GROQ_API_KEY || '').trim()
+
+    // Classificador Semântico de Domínio (bloqueia QUALQUER assunto fora de autopeças antes da resposta)
+    const domainClass = await classifyDomainWithAI(userMessage, activeGroqKey)
+    const isOutOfContext = domainClass === 'FORA_DE_ESCOPO'
+
     // 2. Busca última versão do modelo treinado
     const modelRes = await query(
       `SELECT versao_modelo FROM ia_treinamentos ORDER BY id DESC LIMIT 1`
     )
     const modelVersion = modelRes.rows[0]?.versao_modelo || 'v1.1-ft-gemini'
 
-    // 3. Busca todos os produtos ativos combinados com os pesos treinados (ia_modelo_pesos) para este cliente
+    // 3. Busca produtos ativos combinados com os pesos treinados para este cliente
     const weightsSql = `
       SELECT 
         pr.id::text AS "id",
@@ -816,24 +919,35 @@ export const sendMessageToChatbot = async (req: Request, res: Response): Promise
     const productsResult = await query(weightsSql, [String(profile.customer.id)])
     const allRankedProducts = productsResult.rows
 
-    // 4. Filtra/reordena combinando a intenção da pergunta atual + score treinado do modelo
+    // 4. Filtra combinando intenção da pergunta + score do modelo
     const q = userMessage.toLowerCase()
+    const qNorm = q.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+
+    // Busca específica por peça ou carro na frase
+    const automotiveSearchTerms = [
+      'freio', 'pastilha', 'disco', 'suspensao', 'amortecedor', 'filtro',
+      'oleo', 'vela', 'ignicao', 'bobina', 'motor', 'civic', 'corolla', 'onix', 'gol', 'hb20', 'bosch', 'cofap', 'ngk', 'mann', 'mahle', 'fremax', 'delphi'
+    ]
+    const hasExplicitPartOrCarInQuery =
+      !isOutOfContext && automotiveSearchTerms.some((term) => qNorm.includes(term))
+
     const isGeneralRecommendation =
-      q.includes('recomend') ||
-      q.includes('suger') ||
-      q.includes('sugest') ||
-      q.includes('para mim') ||
-      q.includes('meu perfil') ||
-      q.includes('meu histórico') ||
-      q.includes('comprar hoje') ||
-      q.includes('indica')
+      !hasExplicitPartOrCarInQuery &&
+      (qNorm.includes('recomend') ||
+        qNorm.includes('suger') ||
+        qNorm.includes('sugest') ||
+        qNorm.includes('para mim') ||
+        qNorm.includes('meu perfil') ||
+        qNorm.includes('meu historico') ||
+        qNorm.includes('comprar hoje') ||
+        qNorm.includes('indica'))
 
     const stopWords = new Set([
       'para', 'como', 'qual', 'quais', 'quero', 'preciso', 'uma', 'uns', 'umas',
-      'sobre', 'carro', 'peça', 'peca', 'peças', 'pecas', 'tem', 'voce', 'você',
-      'recomenda', 'sugere', 'hoje', 'meu', 'minha', 'dica', 'dúvida', 'duvida'
+      'sobre', 'carro', 'peca', 'pecas', 'tem', 'voce', 'recomenda', 'sugere',
+      'hoje', 'meu', 'minha', 'dica', 'duvida', 'melhor', 'diferenca', 'normal'
     ])
-    const keywords = q
+    const keywords = qNorm
       .replace(/[?!.,;]/g, ' ')
       .split(/\s+/)
       .filter((w) => w.length >= 3 && !stopWords.has(w))
@@ -845,7 +959,10 @@ export const sendMessageToChatbot = async (req: Request, res: Response): Promise
         if (!isGeneralRecommendation && keywords.length > 0) {
           const searchable = `${p.name} ${p.category} ${p.manufacturer} ${p.description || ''} ${(
             p.compatibility || []
-          ).join(' ')}`.toLowerCase()
+          ).join(' ')}`
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
 
           for (const kw of keywords) {
             if (searchable.includes(kw)) {
@@ -861,26 +978,26 @@ export const sendMessageToChatbot = async (req: Request, res: Response): Promise
       })
       .sort((a: any, b: any) => b.finalRankScore - a.finalRankScore)
 
-       const isGreeting = ['oi', 'ola', 'olá', 'opa', 'bom dia', 'boa tarde', 'boa noite', 'tudo bem', 'e ai', 'e aí'].includes(
-      q.replace(/[?!.,]/g, '').trim()
-    )
-    const isTechMaintenanceQuestion =
-      q.includes('freio') || q.includes('pastilha') || q.includes('disco') ||
-      q.includes('suspens') || q.includes('amortecedor') || q.includes('filtro') ||
-      q.includes('óleo') || q.includes('oleo') || q.includes('vela') ||
-      q.includes('ignição') || q.includes('ignicao') || q.includes('manutenção') ||
-      q.includes('manutencao') || q.includes('revisão') || q.includes('revisao') ||
-      q.includes('motor') || q.includes('barulho') || q.includes('carro')
+        const isGreeting =
+      domainClass === 'SAUDACAO' ||
+      ['oi', 'ola', 'opa', 'bom dia', 'boa tarde', 'boa noite', 'tudo bem', 'e ai'].includes(
+        qNorm.replace(/[?!.,]/g, '').trim()
+      )
 
-    let recommendedProducts = scoredCandidates.slice(0, 3)
-    if (isGreeting) {
+    let recommendedProducts: any[] = []
+
+    if (isOutOfContext || isGreeting) {
+      // Pergunta fora do contexto automotivo (ex: "filtro de água para beber") ou saudação: ZERO produtos
       recommendedProducts = []
-    } else if (!isGeneralRecommendation) {
+    } else if (isGeneralRecommendation) {
+      // Se pediu recomendação geral para o perfil, SÓ recomenda se o cliente tiver histórico de vendas/preferências!
+      recommendedProducts = hasCustomerHistory ? scoredCandidates.slice(0, 3) : []
+    } else {
+      // Busca específica: só recomenda peças se bater com alguma palavra-chave automotiva do catálogo
       const matchedOnly = scoredCandidates.filter((p: any) => p.hasKeywordMatch)
-      if (matchedOnly.length > 0) {
+      if (matchedOnly.length > 0 && hasExplicitPartOrCarInQuery) {
         recommendedProducts = matchedOnly.slice(0, 3)
-      } else if (!isTechMaintenanceQuestion) {
-        // Pergunta aleatória fora do catálogo: não empurra cards de peças aleatórias
+      } else {
         recommendedProducts = []
       }
     }
@@ -891,8 +1008,16 @@ export const sendMessageToChatbot = async (req: Request, res: Response): Promise
       profile,
       rankedProducts: allRankedProducts,
       recommendedProducts,
-      modelVersion
+      modelVersion,
+      hasCustomerHistory,
+      isGeneralRecommendation,
+      isOutOfContext
     })
+
+    // Se a própria IA classificou como fora de contexto ou sem histórico, garante lista de produtos vazia
+    if (aiReply.forceHideProducts) {
+      recommendedProducts = []
+    }
 
     // 6. Persiste a interação no PostgreSQL para rastreabilidade e futuro feedback (Útil / Não Útil)
     const recCodes = recommendedProducts.map((p: any) => String(p.code))
@@ -930,7 +1055,7 @@ export const sendMessageToChatbot = async (req: Request, res: Response): Promise
       recommendedProducts
     })
   } catch (error: any) {
-    console.error('Erro no Chatbot de IA:', error)
+    console.error('❌ Erro no Chatbot de IA:', error)
     res.status(500).json({
       error: 'Erro ao processar mensagem no Chatbot de IA.',
       details: error.message
