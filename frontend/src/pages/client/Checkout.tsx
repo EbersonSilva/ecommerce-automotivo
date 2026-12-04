@@ -31,11 +31,11 @@ const tipoLogradouroOptions = [
 
 
 const bandeirasOptions = [
-  { value: 'Visa', label: 'Visa'},
-  { value: 'Mastercard', label: 'Mastercard'},
-  { value: 'Elo', label: 'Elo'},
-  { value: 'Hipercard', label: 'Hipercard'},
-  { value: 'American Express', label: 'American Express'},
+  { value: 'Visa', label: 'Visa' },
+  { value: 'Mastercard', label: 'Mastercard' },
+  { value: 'Elo', label: 'Elo' },
+  { value: 'Hipercard', label: 'Hipercard' },
+  { value: 'American Express', label: 'American Express' },
 ]
 
 interface CartItem {
@@ -92,7 +92,7 @@ export const Checkout = () => {
   // Step 2: Payment Selection State
   const [paymentMethod, setPaymentMethod] = useState<'Pix' | 'Boleto Bancário' | 'Cartão de Crédito' | 'Múltiplos Cartões'>('Pix')
 
-   // Cards Database (PostgreSQL)
+  // Cards Database (PostgreSQL)
   const [savedCardsList, setSavedCardsList] = useState<CreditCard[]>([])
   const [, setLoadingCards] = useState(false)
 
@@ -115,6 +115,17 @@ export const Checkout = () => {
   const [cardCvv2, setCardCvv2] = useState('')
   const [saveCard2, setSaveCard2] = useState(false)
   const [cardAmount2, setCardAmount2] = useState<number>(0)
+
+  // Card 3 state (para pagamento com 3 cartões de crédito — Seção 5 Entrega Final)
+  const [useThirdCard, setUseThirdCard] = useState(false)
+  const [selectedCardId3, setSelectedCardId3] = useState<string | number>('new')
+  const [cardHolder3, setCardHolder3] = useState('')
+  const [cardNumber3, setCardNumber3] = useState('')
+  const [cardBrand3, setCardBrand3] = useState('Visa')
+  const [cardExpiry3, setCardExpiry3] = useState('')
+  const [cardCvv3, setCardCvv3] = useState('')
+  const [saveCard3, setSaveCard3] = useState(false)
+  const [cardAmount3, setCardAmount3] = useState<number>(0)
 
 
 
@@ -144,7 +155,7 @@ export const Checkout = () => {
     }
   }
 
-    // Carrega Cartões do PostgreSQL e pré-seleciona o preferencial
+  // Carrega Cartões do PostgreSQL e pré-seleciona o preferencial
   const loadCards = async (customerId: string | number) => {
     setLoadingCards(true)
     try {
@@ -178,7 +189,7 @@ export const Checkout = () => {
   }
 
 
-   // Load Initial Data
+  // Load Initial Data
   useEffect(() => {
     try {
       // Cart items
@@ -204,7 +215,7 @@ export const Checkout = () => {
   }, [])
 
 
-  
+
 
   // Totals calculations
   const subtotal = cartItems.reduce((acc, item) => acc + item.price * item.quantity, 0)
@@ -221,16 +232,25 @@ export const Checkout = () => {
   // Initialize Card Amounts when step changes or remainingTotal changes
   useEffect(() => {
     if (paymentMethod === 'Múltiplos Cartões') {
-      const half = parseFloat((remainingTotal / 2).toFixed(2))
-      setCardAmount1(half)
-      setCardAmount2(parseFloat((remainingTotal - half).toFixed(2)))
+      if (useThirdCard) {
+        const part = parseFloat((remainingTotal / 3).toFixed(2))
+        setCardAmount1(part)
+        setCardAmount2(part)
+        setCardAmount3(parseFloat((remainingTotal - part * 2).toFixed(2)))
+      } else {
+        const half = parseFloat((remainingTotal / 2).toFixed(2))
+        setCardAmount1(half)
+        setCardAmount2(parseFloat((remainingTotal - half).toFixed(2)))
+        setCardAmount3(0)
+      }
     } else {
       setCardAmount1(remainingTotal)
       setCardAmount2(0)
+      setCardAmount3(0)
     }
-  }, [remainingTotal, paymentMethod, step])
+  }, [remainingTotal, paymentMethod, useThirdCard])
 
-    // Handle Card 1 preloaded selection
+  // Handle Card 1 preloaded selection
   useEffect(() => {
     if (selectedCardId1 !== 'new') {
       const card = savedCardsList.find(c => String(c.id) === String(selectedCardId1))
@@ -269,6 +289,52 @@ export const Checkout = () => {
       setCardCvv2('')
     }
   }, [selectedCardId2, savedCardsList])
+
+  // Handle Card 3 preloaded selection
+  useEffect(() => {
+    if (selectedCardId3 !== 'new') {
+      const card = savedCardsList.find((c) => String(c.id) === String(selectedCardId3))
+      if (card) {
+        setCardHolder3(card.holder || '')
+        setCardNumber3(card.number || '')
+        setCardBrand3(card.brand || 'Visa')
+        setCardExpiry3(card.expiry || '')
+        setCardCvv3(card.cvv || '')
+      }
+    } else {
+      setCardHolder3('')
+      setCardNumber3('')
+      setCardBrand3('Visa')
+      setCardExpiry3('')
+      setCardCvv3('')
+    }
+  }, [selectedCardId3, savedCardsList])
+
+    // Recalcula automaticamente os outros cartões ao alterar o valor do Cartão 1
+  const handleCardAmount1Change = (rawVal: string) => {
+    const val1 = parseFloat(rawVal) || 0
+    setCardAmount1(val1)
+
+    const rest = Math.max(0, Number((remainingTotal - val1).toFixed(2)))
+    if (useThirdCard) {
+      const halfRest = Number((rest / 2).toFixed(2))
+      setCardAmount2(halfRest)
+      setCardAmount3(Number((rest - halfRest).toFixed(2)))
+    } else {
+      setCardAmount2(rest)
+    }
+  }
+
+  // Recalcula automaticamente o Cartão 3 ao alterar o valor do Cartão 2 (quando usando 3 cartões)
+  const handleCardAmount2Change = (rawVal: string) => {
+    const val2 = parseFloat(rawVal) || 0
+    setCardAmount2(val2)
+
+    if (useThirdCard) {
+      const rest3 = Math.max(0, Number((remainingTotal - cardAmount1 - val2).toFixed(2)))
+      setCardAmount3(rest3)
+    }
+  }
 
 
   /**
@@ -369,18 +435,24 @@ export const Checkout = () => {
     // --------------------------------------------------------------------------
     // VALIDAÇÃO DA ETAPA 2 (PAGAMENTO)
     // --------------------------------------------------------------------------
-          if (step === 2) {
+    if (step === 2) {
       if (paymentMethod === 'Múltiplos Cartões' && remainingTotal > 0) {
-        // Pagamento com mais de um cartão com valor mínimo de R$ 10,00 por cartão
-        if (cardAmount1 < 10 || cardAmount2 < 10) {
+        const activeAmounts = useThirdCard
+          ? [cardAmount1, cardAmount2, cardAmount3]
+          : [cardAmount1, cardAmount2]
+
+        // Regra RN0034: Valor mínimo de R$ 10,00 por cartão em múltiplos cartões
+        if (activeAmounts.some((amt) => amt < 10)) {
           alert('No pagamento com múltiplos cartões, o valor mínimo por cartão é de R$ 10,00.')
           return
         }
 
-        const sum = parseFloat((cardAmount1 + cardAmount2).toFixed(2))
+        const sum = parseFloat(activeAmounts.reduce((acc, v) => acc + v, 0).toFixed(2))
         const diff = Math.abs(sum - remainingTotal)
         if (diff > 0.02) {
-          alert(`A soma dos valores dos cartões (R$ ${sum.toFixed(2)}) deve ser exatamente igual ao valor restante do pedido (R$ ${remainingTotal.toFixed(2)}).`)
+          alert(
+            `A soma dos valores dos cartões (R$ ${sum.toFixed(2)}) deve ser exatamente igual ao valor restante do pedido (R$ ${remainingTotal.toFixed(2)}).`
+          )
           return
         }
       }
@@ -408,7 +480,7 @@ export const Checkout = () => {
     setStep((prev) => Math.max(prev - 1, 1))
   }
 
-    const handleToggleCoupon = (couponId: string) => {
+  const handleToggleCoupon = (couponId: string) => {
     setSelectedCouponIds((prev) => {
       // Se está desmarcando, apenas remove
       if (prev.includes(couponId)) {
@@ -416,7 +488,7 @@ export const Checkout = () => {
       }
 
       const targetCoupon = availableCoupons.find((c) => c.id === couponId)
-      
+
       // Apenas UM cupom promocional por compra (múltiplos cupons de troca são permitidos)
       if (targetCoupon?.type === 'Promocional') {
         const hasPromoAlready = prev.some((id) => {
@@ -435,9 +507,9 @@ export const Checkout = () => {
   }
 
 
-    /**
-   * FUNÇÃO: Finalizar Pedido
-   */
+  /**
+ * FUNÇÃO: Finalizar Pedido
+ */
   const handlePlaceOrder = async () => {
     const newOrderId = `PED-${Math.floor(1000 + Math.random() * 9000)}`
     setCreatedOrderCode(newOrderId)
@@ -446,7 +518,7 @@ export const Checkout = () => {
       const loggedCustomerStr = localStorage.getItem('logged-customer')
       const currentCust = loggedCustomerStr ? JSON.parse(loggedCustomerStr) : null
 
-                  // 1. Marca cupons como Utilizados no PostgreSQL e RN0036: Emite novo Cupom de Troca com o troco
+      // 1. Marca cupons como Utilizados no PostgreSQL e RN0036: Emite novo Cupom de Troca com o troco
       for (const couponId of selectedCouponIds) {
         const found = availableCoupons.find((c) => c.id === couponId)
         if (found) {
@@ -516,18 +588,84 @@ export const Checkout = () => {
               console.warn('⚠️ Erro ao salvar Cartão 2 no banco:', err)
             }
           }
+          if (useThirdCard && selectedCardId3 === 'new' && saveCard3) {
+            try {
+              await createCustomerCard(currentCust.id, {
+                numero: cardNumber3,
+                holder: cardHolder3,
+                brand: cardBrand3,
+                cvv: cardCvv3,
+                expiry: cardExpiry3,
+                preferencial: false
+              })
+            } catch (err) {
+              console.warn('⚠️ Erro ao salvar Cartão 3 no banco:', err)
+            }
+          }
         }
       }
 
       let payMethodDescription = paymentMethod as string
       if (paymentMethod === 'Múltiplos Cartões') {
-        payMethodDescription = `Múltiplos Cartões (Cartão 1: R$ ${cardAmount1.toFixed(2)} / Cartão 2: R$ ${cardAmount2.toFixed(2)})`
+        payMethodDescription = useThirdCard
+          ? `Múltiplos Cartões (C1: R$ ${cardAmount1.toFixed(2)} / C2: R$ ${cardAmount2.toFixed(2)} / C3: R$ ${cardAmount3.toFixed(2)})`
+          : `Múltiplos Cartões (Cartão 1: R$ ${cardAmount1.toFixed(2)} / Cartão 2: R$ ${cardAmount2.toFixed(2)})`
       }
       if (selectedCouponIds.length > 0) {
         payMethodDescription += ` + ${selectedCouponIds.length} Cupom(ns) (Desconto: R$ ${couponsDiscount.toFixed(2)})`
       }
 
-      // 3. Persiste no PostgreSQL (Tabelas 'pedidos' e 'itens_pedido' com Transação ACID)
+      // Monta lista estruturada dos cartões e cupons para validação e persistência no PostgreSQL
+      const pagamentosCartoesPayload: {
+        bandeira: string
+        finalCartao: string
+        titular: string
+        valor: number
+      }[] = []
+
+      if (remainingTotal > 0) {
+        if (paymentMethod === 'Cartão de Crédito') {
+          pagamentosCartoesPayload.push({
+            bandeira: cardBrand1,
+            finalCartao: cardNumber1.slice(-4) || '0000',
+            titular: cardHolder1,
+            valor: remainingTotal
+          })
+        } else if (paymentMethod === 'Múltiplos Cartões') {
+          pagamentosCartoesPayload.push(
+            {
+              bandeira: cardBrand1,
+              finalCartao: cardNumber1.slice(-4) || '0000',
+              titular: cardHolder1,
+              valor: cardAmount1
+            },
+            {
+              bandeira: cardBrand2,
+              finalCartao: cardNumber2.slice(-4) || '0000',
+              titular: cardHolder2,
+              valor: cardAmount2
+            }
+          )
+          if (useThirdCard) {
+            pagamentosCartoesPayload.push({
+              bandeira: cardBrand3,
+              finalCartao: cardNumber3.slice(-4) || '0000',
+              titular: cardHolder3,
+              valor: cardAmount3
+            })
+          }
+        }
+      }
+
+      const cuponsUtilizadosPayload = availableCoupons
+        .filter((c) => selectedCouponIds.includes(c.id))
+        .map((c) => ({
+          codigo: c.code,
+          tipo: c.type,
+          valor: parseFloat(c.value as any) || 0
+        }))
+
+      // 3. Persiste no PostgreSQL (Tabelas 'pedidos', 'itens_pedido', 'pagamentos_pedido' e baixa em 'produtos')
       if (currentCust?.id) {
         try {
           await createOrder({
@@ -548,10 +686,13 @@ export const Checkout = () => {
               quantidade: item.quantity,
               precoUnitario: item.price,
               subtotal: item.price * item.quantity
-            }))
+            })),
+            pagamentosCartoes: pagamentosCartoesPayload,
+            cuponsUtilizados: cuponsUtilizadosPayload
           })
         } catch (dbErr: any) {
-          console.warn('⚠️ Erro ao persistir pedido no PostgreSQL:', dbErr.message)
+          alert(dbErr.message || 'Erro ao registrar pedido no servidor.')
+          return
         }
       }
 
@@ -710,20 +851,18 @@ export const Checkout = () => {
                         <div
                           key={addr.id}
                           onClick={() => setSelectedDeliveryAddressId(addr.id!)}
-                          className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-3 ${
-                            isSelected
-                              ? 'bg-indigo-500/10 border-indigo-500/50 shadow-lg shadow-indigo-500/10'
-                              : 'bg-slate-950/40 border-slate-850 hover:border-slate-700'
-                          }`}
+                          className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-3 ${isSelected
+                            ? 'bg-indigo-500/10 border-indigo-500/50 shadow-lg shadow-indigo-500/10'
+                            : 'bg-slate-950/40 border-slate-850 hover:border-slate-700'
+                            }`}
                         >
                           <div className="flex flex-col gap-1">
                             <div className="flex items-center gap-2">
                               <span
-                                className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md border ${
-                                  addr.tipoEndereco === 'ENTREGA'
-                                    ? 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
-                                    : 'bg-purple-500/10 text-purple-400 border-purple-500/20'
-                                }`}
+                                className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md border ${addr.tipoEndereco === 'ENTREGA'
+                                  ? 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
+                                  : 'bg-purple-500/10 text-purple-400 border-purple-500/20'
+                                  }`}
                               >
                                 {addr.tipoEndereco}
                               </span>
@@ -757,11 +896,10 @@ export const Checkout = () => {
                     {/* Opção de Cadastrar Novo Endereço de Entrega */}
                     <div
                       onClick={() => setSelectedDeliveryAddressId('new')}
-                      className={`p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                        selectedDeliveryAddressId === 'new'
-                          ? 'bg-indigo-500/10 border-indigo-500/50'
-                          : 'bg-slate-950/20 border-dashed border-slate-800 hover:border-slate-700'
-                      }`}
+                      className={`p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${selectedDeliveryAddressId === 'new'
+                        ? 'bg-indigo-500/10 border-indigo-500/50'
+                        : 'bg-slate-950/20 border-dashed border-slate-800 hover:border-slate-700'
+                        }`}
                     >
                       <div className="flex items-center gap-3">
                         <div className="p-2 rounded-xl bg-indigo-500/10 text-indigo-400">
@@ -904,11 +1042,10 @@ export const Checkout = () => {
                         <div
                           key={`billing-${addr.id}`}
                           onClick={() => setSelectedBillingAddressId(addr.id!)}
-                          className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-3 ${
-                            isSelected
-                              ? 'bg-purple-500/10 border-purple-500/50 shadow-lg shadow-purple-500/10'
-                              : 'bg-slate-950/40 border-slate-850 hover:border-slate-700'
-                          }`}
+                          className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-3 ${isSelected
+                            ? 'bg-purple-500/10 border-purple-500/50 shadow-lg shadow-purple-500/10'
+                            : 'bg-slate-950/40 border-slate-850 hover:border-slate-700'
+                            }`}
                         >
                           <div className="flex flex-col gap-1">
                             <span className="text-xs font-bold text-slate-200">
@@ -929,11 +1066,10 @@ export const Checkout = () => {
 
                     <div
                       onClick={() => setSelectedBillingAddressId('new')}
-                      className={`p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                        selectedBillingAddressId === 'new'
-                          ? 'bg-purple-500/10 border-purple-500/50'
-                          : 'bg-slate-950/20 border-dashed border-slate-800 hover:border-slate-700'
-                      }`}
+                      className={`p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${selectedBillingAddressId === 'new'
+                        ? 'bg-purple-500/10 border-purple-500/50'
+                        : 'bg-slate-950/20 border-dashed border-slate-800 hover:border-slate-700'
+                        }`}
                     >
                       <div className="flex items-center gap-3">
                         <div className="p-2 rounded-xl bg-purple-500/10 text-purple-400">
@@ -1118,7 +1254,7 @@ export const Checkout = () => {
 
               {remainingTotal > 0 && (
                 <>
-                                {/* Option: One Credit Card */}
+                  {/* Option: One Credit Card */}
                   {paymentMethod === 'Cartão de Crédito' && (
                     <div className="flex flex-col gap-4 border-t border-slate-850/50 pt-4 animate-fadeIn">
                       <Select
@@ -1126,9 +1262,9 @@ export const Checkout = () => {
                         value={selectedCardId1}
                         onChange={(e) => setSelectedCardId1(e.target.value)}
                         options={[
-                          ...savedCardsList.map(c => ({ 
-                            value: c.id, 
-                            label: `${c.preferencial ? '⭐ [Preferencial] ' : ''}${c.brand} final ${(c.number || '').slice(-4)} (${c.holder})` 
+                          ...savedCardsList.map(c => ({
+                            value: c.id,
+                            label: `${c.preferencial ? '⭐ [Preferencial] ' : ''}${c.brand} final ${(c.number || '').slice(-4)} (${c.holder})`
                           })),
                           { value: 'new', label: '+ Cadastrar outro Cartão' }
                         ]}
@@ -1192,7 +1328,7 @@ export const Checkout = () => {
 
 
 
-                                   {/* Option: Multiple Credit Cards */}
+                  {/* Option: Multiple Credit Cards */}
                   {paymentMethod === 'Múltiplos Cartões' && (
                     <div className="space-y-6 border-t border-slate-850/50 pt-4 animate-fadeIn">
 
@@ -1205,9 +1341,9 @@ export const Checkout = () => {
                             value={selectedCardId1}
                             onChange={(e) => setSelectedCardId1(e.target.value)}
                             options={[
-                              ...savedCardsList.map(c => ({ 
-                                value: c.id, 
-                                label: `${c.preferencial ? '⭐ [Preferencial] ' : ''}${c.brand} final ${(c.number || '').slice(-4)} (${c.holder})` 
+                              ...savedCardsList.map(c => ({
+                                value: c.id,
+                                label: `${c.preferencial ? '⭐ [Preferencial] ' : ''}${c.brand} final ${(c.number || '').slice(-4)} (${c.holder})`
                               })),
                               { value: 'new', label: '+ Cadastrar outro Cartão' }
                             ]}
@@ -1217,7 +1353,7 @@ export const Checkout = () => {
                             <input
                               type="number"
                               value={cardAmount1 || ''}
-                              onChange={(e) => setCardAmount1(parseFloat(e.target.value) || 0)}
+                              onChange={(e) => handleCardAmount1Change(e.target.value)}
                               className="w-full bg-slate-900 border border-slate-800 focus:border-indigo-500 text-slate-100 placeholder-slate-500 px-4 py-2.5 rounded-xl text-sm focus:outline-none transition-all font-mono"
                               placeholder="0.00"
                               step="0.01"
@@ -1289,9 +1425,9 @@ export const Checkout = () => {
                             value={selectedCardId2}
                             onChange={(e) => setSelectedCardId2(e.target.value)}
                             options={[
-                              ...savedCardsList.map(c => ({ 
-                                value: c.id, 
-                                label: `${c.preferencial ? '⭐ [Preferencial] ' : ''}${c.brand} final ${(c.number || '').slice(-4)} (${c.holder})` 
+                              ...savedCardsList.map(c => ({
+                                value: c.id,
+                                label: `${c.preferencial ? '⭐ [Preferencial] ' : ''}${c.brand} final ${(c.number || '').slice(-4)} (${c.holder})`
                               })),
                               { value: 'new', label: '+ Cadastrar outro Cartão' }
                             ]}
@@ -1301,7 +1437,7 @@ export const Checkout = () => {
                             <input
                               type="number"
                               value={cardAmount2 || ''}
-                              onChange={(e) => setCardAmount2(parseFloat(e.target.value) || 0)}
+                              onChange={(e) => handleCardAmount2Change(e.target.value)}
                               className="w-full bg-slate-900 border border-slate-800 focus:border-indigo-500 text-slate-100 placeholder-slate-500 px-4 py-2.5 rounded-xl text-sm focus:outline-none transition-all font-mono"
                               placeholder="0.00"
                               step="0.01"
@@ -1363,6 +1499,107 @@ export const Checkout = () => {
                           </label>
                         )}
                       </div>
+                      {/* Botão para ativar/remover o 3º Cartão de Crédito */}
+                      <div className="flex justify-end">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setUseThirdCard(!useThirdCard)}
+                          className="text-xs gap-1.5"
+                        >
+                          {/* <Plus className="w-3.5 h-3.5" /> */}
+                          {useThirdCard ? '- Remover 3º Cartão' : ' + Adicionar 3º Cartão de Crédito'}
+                        </Button>
+                      </div>
+
+                      {/* CARD 3 BOX */}
+                      {useThirdCard && (
+                        <div className="bg-slate-950/20 border border-indigo-500/30 rounded-2xl p-4 flex flex-col gap-4">
+                          <h4 className="text-xs font-bold text-indigo-400 uppercase tracking-widest mb-1">Cartão 3</h4>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <Select
+                              label="Selecionar Cartão 3"
+                              value={selectedCardId3}
+                              onChange={(e) => setSelectedCardId3(e.target.value)}
+                              options={[
+                                ...savedCardsList.map((c) => ({
+                                  value: c.id,
+                                  label: `${c.preferencial ? '⭐ [Preferencial] ' : ''}${c.brand} final ${(c.number || '').slice(-4)} (${c.holder})`
+                                })),
+                                { value: 'new', label: '+ Cadastrar outro Cartão' }
+                              ]}
+                            />
+                            <div className="flex flex-col gap-1.5 text-left">
+                              <label className="text-[11px] font-bold text-slate-400">Valor a Cobrar no Cartão 3 *</label>
+                              <input
+                                type="number"
+                                value={cardAmount3 || ''}
+                                onChange={(e) => setCardAmount3(parseFloat(e.target.value) || 0)}
+                                className="w-full bg-slate-900 border border-slate-800 focus:border-indigo-500 text-slate-100 placeholder-slate-500 px-4 py-2.5 rounded-xl text-sm focus:outline-none transition-all font-mono"
+                                placeholder="0.00"
+                                step="0.01"
+                              />
+                            </div>
+                          </div>
+
+                          {selectedCardId3 === 'new' && (
+                            <Select
+                              label="Bandeira do Cartão 3 *"
+                              value={cardBrand3}
+                              onChange={(e) => setCardBrand3(e.target.value)}
+                              options={bandeirasOptions}
+                            />
+                          )}
+
+                          <Input
+                            label="Nome Titular Cartão 3 *"
+                            value={cardHolder3}
+                            onChange={(e) => setCardHolder3(e.target.value.toUpperCase())}
+                            placeholder="NOME COMO IMPRESSO NO CARTÃO"
+                            disabled={selectedCardId3 !== 'new'}
+                          />
+                          <Input
+                            label="Número do Cartão 3 *"
+                            value={cardNumber3}
+                            onChange={(e) => setCardNumber3(maskCardNumber(e.target.value))}
+                            placeholder="0000 0000 0000 0000"
+                            maxLength={19}
+                            disabled={selectedCardId3 !== 'new'}
+                          />
+                          <div className="grid grid-cols-2 gap-4">
+                            <Input
+                              label="Vencimento *"
+                              value={cardExpiry3}
+                              onChange={(e) => setCardExpiry3(maskCardExpiry(e.target.value))}
+                              placeholder="MM/AA"
+                              maxLength={5}
+                              disabled={selectedCardId3 !== 'new'}
+                            />
+                            <Input
+                              label="CVV *"
+                              value={cardCvv3}
+                              onChange={(e) => setCardCvv3(maskCVV(e.target.value))}
+                              placeholder="123"
+                              maxLength={4}
+                              disabled={selectedCardId3 !== 'new'}
+                            />
+                          </div>
+                          {selectedCardId3 === 'new' && (
+                            <label className="flex items-center gap-2 cursor-pointer mt-1">
+                              <input
+                                type="checkbox"
+                                checked={saveCard3}
+                                onChange={(e) => setSaveCard3(e.target.checked)}
+                                className="rounded border-slate-800 bg-slate-950 text-indigo-500 focus:ring-indigo-500 focus:ring-offset-slate-900 cursor-pointer"
+                              />
+                              <span className="text-[11px] font-bold text-slate-350">
+                                Salvar este cartão na minha conta para compras futuras
+                              </span>
+                            </label>
+                          )}
+                        </div>
+                      )}
 
                       {/* Math validation summary box */}
                       <div className="p-4 rounded-xl border border-slate-800 bg-slate-950 flex justify-between items-center text-xs">
@@ -1371,12 +1608,19 @@ export const Checkout = () => {
                           <p className="text-lg font-black text-white font-mono">R$ {remainingTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
                         </div>
                         <div className="text-right">
-                          <p className="text-slate-500">Soma Cartões (C1 + C2):</p>
-                          <p className={`text-base font-bold font-mono ${Math.abs((cardAmount1 + cardAmount2) - remainingTotal) < 0.02
-                            ? 'text-emerald-400'
-                            : 'text-rose-400'
-                            }`}>
-                            R$ {(cardAmount1 + cardAmount2).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          <p className="text-slate-500">
+                            {useThirdCard ? 'Soma Cartões (C1 + C2 + C3):' : 'Soma Cartões (C1 + C2):'}
+                          </p>
+                          <p
+                            className={`text-base font-bold font-mono ${Math.abs(cardAmount1 + cardAmount2 + (useThirdCard ? cardAmount3 : 0) - remainingTotal) < 0.02
+                              ? 'text-emerald-400'
+                              : 'text-rose-400'
+                              }`}
+                          >
+                            R${' '}
+                            {(cardAmount1 + cardAmount2 + (useThirdCard ? cardAmount3 : 0)).toLocaleString('pt-BR', {
+                              minimumFractionDigits: 2
+                            })}
                           </p>
                         </div>
                       </div>
@@ -1472,6 +1716,9 @@ export const Checkout = () => {
                           <>
                             <p>Cartão 1 ({cardNumber1.slice(-4) || '9999'}): R$ {cardAmount1.toFixed(2)}</p>
                             <p>Cartão 2 ({cardNumber2.slice(-4) || '9999'}): R$ {cardAmount2.toFixed(2)}</p>
+                            {useThirdCard && (
+                              <p>Cartão 3 ({cardNumber3.slice(-4) || '9999'}): R$ {cardAmount3.toFixed(2)}</p>
+                            )}
                           </>
                         )}
                         {(paymentMethod === 'Pix' || paymentMethod === 'Boleto Bancário') && (
@@ -1537,6 +1784,9 @@ export const Checkout = () => {
                       <>
                         <p className="text-indigo-400">Lançado Cartão 1: R$ {cardAmount1.toFixed(2)} (Titular: {cardHolder1})</p>
                         <p className="text-indigo-400">Lançado Cartão 2: R$ {cardAmount2.toFixed(2)} (Titular: {cardHolder2})</p>
+                        {useThirdCard && (
+                          <p className="text-indigo-400">Lançado Cartão 3: R$ {cardAmount3.toFixed(2)} (Titular: {cardHolder3})</p>
+                        )}
                       </>
                     )}
                     {paymentMethod === 'Pix' && <p className="text-indigo-400">Tipo de Pagamento: Pix (R$ {remainingTotal.toFixed(2)})</p>}

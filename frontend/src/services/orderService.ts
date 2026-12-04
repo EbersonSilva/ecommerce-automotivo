@@ -28,6 +28,17 @@ export interface CreateOrderPayload {
     precoUnitario: number
     subtotal: number
   }[]
+  pagamentosCartoes?: {
+    bandeira: string
+    finalCartao: string
+    titular: string
+    valor: number
+  }[]
+  cuponsUtilizados?: {
+    codigo: string
+    tipo: string
+    valor: number
+  }[]
 }
 
 // 1. CRIAR NOVO PEDIDO (Grava em 'pedidos' e 'itens_pedido' via Transação no PostgreSQL)

@@ -251,6 +251,86 @@ export const seedSalesReportData = async (_req: Request, res: Response): Promise
     // 2. Insere pedidos históricos distribuídos entre Maio/2026 e Outubro/2026
     // Incluindo compras ENTREGUE e compras em outros status (EM TRANSPORTE, EM PROCESSAMENTO, CANCELADO)
     const historicalOrders = [
+            // =========================================================================
+      // PERÍODO EXIGIDO NA ENTREGA FINAL: 10/11/2025 a 15/03/2026 (Seção 7)
+      // =========================================================================
+      // NOVEMBRO/2025 (ENTREGUE)
+      {
+        codigo: 'HIST-202511-01',
+        data: '2025-11-04',
+        status: 'ENTREGUE',
+        itens: [
+          { codigo: 'REL-FRE-01', nome: 'Kit Pastilha e Disco de Freio Cerâmico', qtd: 2, preco: 450.0 }, // R$ 900 (Freios)
+          { codigo: 'REL-SUS-01', nome: 'Par Amortecedor Pressurizado Dianteiro', qtd: 2, preco: 600.0 }, // R$ 1200 (Suspensão)
+          { codigo: 'REL-FIL-01', nome: 'Kit Revisão Filtros Ar, Óleo e Combustível', qtd: 3, preco: 200.0 } // R$ 600 (Filtros)
+        ]
+      },
+      {
+        codigo: 'HIST-202511-02',
+        data: '2025-11-26',
+        status: 'ENTREGUE',
+        itens: [
+          { codigo: 'REL-IGN-01', nome: 'Jogo de Velas de Ignição Iridium Laser', qtd: 2, preco: 300.0 } // R$ 600 (Ignição)
+        ]
+      },
+      // DEZEMBRO/2025 (ENTREGUE — Pico de revisão de fim de ano)
+      {
+        codigo: 'HIST-202512-01',
+        data: '2025-12-09',
+        status: 'ENTREGUE',
+        itens: [
+          { codigo: 'REL-FRE-01', nome: 'Kit Pastilha e Disco de Freio Cerâmico', qtd: 5, preco: 450.0 }, // R$ 2250 (Freios)
+          { codigo: 'REL-SUS-01', nome: 'Par Amortecedor Pressurizado Dianteiro', qtd: 3, preco: 600.0 }, // R$ 1800 (Suspensão)
+          { codigo: 'REL-FIL-01', nome: 'Kit Revisão Filtros Ar, Óleo e Combustível', qtd: 4, preco: 200.0 }, // R$ 800 (Filtros)
+          { codigo: 'REL-IGN-01', nome: 'Jogo de Velas de Ignição Iridium Laser', qtd: 3, preco: 300.0 }  // R$ 900 (Ignição)
+        ]
+      },
+      // JANEIRO/2026 (ENTREGUE)
+      {
+        codigo: 'HIST-202601-01',
+        data: '2026-01-18',
+        status: 'ENTREGUE',
+        itens: [
+          { codigo: 'REL-FRE-01', nome: 'Kit Pastilha e Disco de Freio Cerâmico', qtd: 3, preco: 450.0 }, // R$ 1350 (Freios)
+          { codigo: 'REL-SUS-01', nome: 'Par Amortecedor Pressurizado Dianteiro', qtd: 2, preco: 600.0 }, // R$ 1200 (Suspensão)
+          { codigo: 'REL-FIL-01', nome: 'Kit Revisão Filtros Ar, Óleo e Combustível', qtd: 5, preco: 200.0 } // R$ 1000 (Filtros)
+        ]
+      },
+      // FEVEREIRO/2026 (ENTREGUE)
+      {
+        codigo: 'HIST-202602-01',
+        data: '2026-02-11',
+        status: 'ENTREGUE',
+        itens: [
+          { codigo: 'REL-FRE-01', nome: 'Kit Pastilha e Disco de Freio Cerâmico', qtd: 4, preco: 450.0 }, // R$ 1800 (Freios)
+          { codigo: 'REL-SUS-01', nome: 'Par Amortecedor Pressurizado Dianteiro', qtd: 4, preco: 600.0 }, // R$ 2400 (Suspensão)
+          { codigo: 'REL-IGN-01', nome: 'Jogo de Velas de Ignição Iridium Laser', qtd: 4, preco: 300.0 }  // R$ 1200 (Ignição)
+        ]
+      },
+      // MARÇO/2026 (ENTREGUE — até 15/03/2026)
+      {
+        codigo: 'HIST-202603-01',
+        data: '2026-03-10',
+        status: 'ENTREGUE',
+        itens: [
+          { codigo: 'REL-FRE-01', nome: 'Kit Pastilha e Disco de Freio Cerâmico', qtd: 3, preco: 450.0 }, // R$ 1350 (Freios)
+          { codigo: 'REL-SUS-01', nome: 'Par Amortecedor Pressurizado Dianteiro', qtd: 2, preco: 600.0 }, // R$ 1200 (Suspensão)
+          { codigo: 'REL-FIL-01', nome: 'Kit Revisão Filtros Ar, Óleo e Combustível', qtd: 3, preco: 200.0 }, // R$ 600 (Filtros)
+          { codigo: 'REL-IGN-01', nome: 'Jogo de Velas de Ignição Iridium Laser', qtd: 2, preco: 300.0 }  // R$ 600 (Ignição)
+        ]
+      },
+            // ABRIL/2026 (ENTREGUE)
+      {
+        codigo: 'HIST-202604-01',
+        data: '2026-04-14',
+        status: 'ENTREGUE',
+        itens: [
+          { codigo: 'REL-FRE-01', nome: 'Kit Pastilha e Disco de Freio Cerâmico', qtd: 3, preco: 450.0 }, // R$ 1350 (Freios)
+          { codigo: 'REL-SUS-01', nome: 'Par Amortecedor Pressurizado Dianteiro', qtd: 2, preco: 600.0 }, // R$ 1200 (Suspensão)
+          { codigo: 'REL-FIL-01', nome: 'Kit Revisão Filtros Ar, Óleo e Combustível', qtd: 4, preco: 200.0 }, // R$ 800 (Filtros)
+          { codigo: 'REL-IGN-01', nome: 'Jogo de Velas de Ignição Iridium Laser', qtd: 2, preco: 300.0 }  // R$ 600 (Ignição)
+        ]
+      },
       // MAIO/2026 (ENTREGUE)
       {
         codigo: 'HIST-202605-01',

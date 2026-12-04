@@ -191,6 +191,20 @@ export const updateExchangeStatus = async (req: Request, res: Response): Promise
     const exchange = result.rows[0]
     let generatedCoupon = null
 
+        // RF0044 / RF0054: Ao confirmar o recebimento do item devolvido, realiza reentrada no estoque
+    const retornarEstoque = req.body?.retornarEstoque !== false
+    if (status === 'ITEM RECEBIDO' && retornarEstoque && exchange.produto_nome) {
+      const qtyMatch = String(exchange.produto_nome).match(/\((\d+)\s*un\.\)/i)
+      const returnedQty = qtyMatch ? parseInt(qtyMatch[1], 10) : 1
+      const cleanProdName = String(exchange.produto_nome).replace(/\s*\(\d+\s*un\.\)/i, '').trim()
+
+      await client.query(
+        `UPDATE produtos SET estoque = estoque + $1 WHERE LOWER(TRIM(nome)) = LOWER(TRIM($2))`,
+        [returnedQty, cleanProdName]
+      )
+      console.log(`[Trocas] Reentrada em estoque: +${returnedQty} un. de "${cleanProdName}"`)
+    }
+
     // RN0035 / RN0036: Se a troca foi PROCESSADA, gera automaticamente um cupom de troca
     if (status === 'TROCA PROCESSADA') {
       const couponCode = `TROCA-${Math.random().toString(36).substring(2, 7).toUpperCase()}`
