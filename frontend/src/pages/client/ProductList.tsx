@@ -19,9 +19,9 @@ export const ProductList = () => {
   const [maxPrice, setMaxPrice] = useState('')
   const [sortOption, setSortOption] = useState('name-asc')
 
-  // Pagination
+   // Pagination
   const [currentPage, setCurrentPage] = useState(1)
-  const itemsPerPage = 6
+  const itemsPerPage = 24
 
   //Produtos direto do PostgreSQL
   const [productsList, setProductsList] = useState<Product[]>([])
