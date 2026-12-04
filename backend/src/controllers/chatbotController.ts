@@ -539,12 +539,12 @@ async function classifyDomainWithAI(
           messages: [
             {
               role: 'system',
-              content: `Você é um classificador rigoroso de escopo para um e-commerce de AUTOPEÇAS AUTOMOTIVAS (carros, veículos, mecânica, freios, suspensão, filtros automotivos, ignição, motor, manutenção de carros, pedidos ou recomendações de compras na loja).
+                            content: `Você é um classificador rigoroso de escopo para um e-commerce real de AUTOPEÇAS AUTOMOTIVAS para carros (freios, suspensão, filtros automotivos, ignição, motor, manutenção de carros reais ou recomendações de compras na loja).
 
 Classifique a mensagem do usuário respondendo APENAS com uma destas 3 palavras exatas, sem pontuação nem explicação:
-- AUTOMOTIVO: se for sobre carros, peças automotivas, manutenção/problemas de veículos, busca de produtos da loja ou pedido de recomendação de compras na loja (ex: "o que você me recomenda hoje?", "peças para Civic", "diferença entre pastilha cerâmica e normal").
+- AUTOMOTIVO: se for sobre carros reais, peças automotivas reais, manutenção/problemas de veículos reais, busca de produtos da loja ou pedido de recomendação de compras na loja (ex: "o que você me recomenda hoje?", "peças para Civic", "vocês têm bateria Moura 60Ah?", "diferença entre pastilha cerâmica e normal").
 - SAUDACAO: se for apenas cumprimento, agradecimento ou despedida (ex: "oi", "bom dia", "obrigado").
-- FORA_DE_ESCOPO: se for sobre QUALQUER outro assunto que NÃO seja carros/autopeças — inclusive pegadinhas com palavras parecidas como "filtro para purificar água de beber", "óleo de cozinha", "pastilha de garganta", "vela de aniversário", "disco de vinil", além de culinária, esportes, história, geografia, saúde, animais, programação, piadas, clima, filmes, etc.`
+- FORA_DE_ESCOPO: se for sobre QUALQUER assunto que NÃO seja carros reais — inclusive pedidos absurdos ou fictícios (como "disco de freio para disco voador", "peça para nave espacial", "creme facial para extraterrestres", "freio para dragão ou submarino"), pegadinhas com palavras parecidas ("filtro para purificar água de beber", "óleo de cozinha", "pastilha de garganta", "vela de aniversário", "disco de vinil") e qualquer tema fora do setor automotivo.`
             },
             {
               role: 'user',
@@ -577,7 +577,10 @@ Classifique a mensagem do usuário respondendo APENAS com uma destas 3 palavras 
     'manutencao', 'pneu', 'roda', 'civic', 'corolla', 'onix', 'gol', 'hb20', 'recomend',
     'suger', 'sugest', 'comprar', 'pedido', 'perfil', 'historico', 'catalogo', 'loja'
   ]
-  const nonAutoTraps = ['agua', 'beber', 'purificar', 'cozinha', 'fritar', 'garganta', 'aniversario', 'bolo', 'receita']
+    const nonAutoTraps = [
+    'agua', 'beber', 'purificar', 'cozinha', 'fritar', 'garganta', 'aniversario', 'bolo', 'receita',
+    'voador', 'extraterrestre', 'alien', 'nave', 'chuveiro', 'fundo do mar', 'creme facial', 'vinil'
+  ]
 
   if (nonAutoTraps.some((t) => qNorm.includes(t))) return 'FORA_DE_ESCOPO'
   if (automotiveTerms.some((t) => qNorm.includes(t))) return 'AUTOMOTIVO'
@@ -676,9 +679,10 @@ Contexto do cliente logado na loja:
 ${topProductsContext}
 
 REGRAS OBRIGATÓRIAS:
-1. Se a pergunta do usuário NÃO for sobre carros, veículos, mecânica ou autopeças (por exemplo: filtro de água para beber, óleo de cozinha, pastilha de garganta, vela de aniversário, receitas, esportes, etc.), inicie sua resposta OBRIGATORIAMENTE com a tag [FORA_DE_CONTEXTO], diga educadamente que você atende apenas o setor de autopeças para veículos e NÃO recomende nenhum produto do catálogo.
+1. Se a pergunta do usuário NÃO for sobre carros reais ou for um pedido absurdo/fictício (ex: disco de freio para disco voador, filtro de água para beber, creme facial para extraterrestres, etc.), inicie sua resposta OBRIGATORIAMENTE com a tag [FORA_DE_CONTEXTO], diga educadamente que você atende apenas o setor de autopeças reais para carros e NÃO recomende nenhum produto do catálogo.
 2. Se o cliente não tiver compras anteriores ("NENHUMA COMPRA ANTERIOR") e pedir uma recomendação genérica sem dizer o carro ou a peça que quer, inicie com a tag [SEM_HISTORICO], diga que ele ainda não possui histórico de compras para recomendação personalizada e pergunte qual é o carro ou peça que ele procura.
-3. Se for uma dúvida automotiva ou busca válida por autopeças, responda com precisão e mencione naturalmente os produtos pré-selecionados acima (se houver).
+3. NUNCA INVENTE PRODUTOS, PREÇOS OU ESTOQUE: você só pode recomendar produtos que estejam explicitamente listados acima em "Produtos do catálogo pré-selecionados para esta conversa". Se o cliente pedir um produto automotivo real que NÃO está listado acima (ex: Pneu, Bateria, Para-brisa, Tapete, Farol) e a lista acima disser "Nenhum produto deve ser recomendado", informe educadamente que no momento não trabalhamos com esse item no catálogo da AutoParts e redirecione para as categorias que oferecemos (Freios, Suspensão, Filtros e Ignição).
+4. Se for uma dúvida automotiva ou busca válida com produtos listados acima, responda com precisão e mencione naturalmente apenas os produtos listados acima.
 
 Pergunta do cliente: "${userMessage}"`
 

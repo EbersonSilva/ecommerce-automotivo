@@ -28,7 +28,9 @@ export const createOrder = async (req: Request, res: Response): Promise<void> =>
       enderecoEntrega,
       enderecoCobranca,
       status,
-      itens
+      itens,
+      pagamentosCartoes,
+      cuponsUtilizados
     } = req.body
 
     if (!clienteId || !itens || itens.length === 0) {
@@ -36,17 +38,104 @@ export const createOrder = async (req: Request, res: Response): Promise<void> =>
       return
     }
 
-    const orderCode = codigo || `PED-${Math.floor(1000 + Math.random() * 9000)}`
-    const orderStatus = status || 'EM PROCESSAMENTO'
-    const subtotal = parseFloat(valorSubtotal || 0)
+    // --------------------------------------------------------------------------
+    // REGRAS DE NEGÓCIO NO BACKEND (Seção 9.1 — RN0031, RN0034, RN0035)
+    // --------------------------------------------------------------------------
+    // 1. Recálculo e conferência do subtotal, frete, cupons e total líquido
+    const calculatedSubtotal = Number(
+      itens
+        .reduce(
+          (acc: number, item: any) =>
+            acc + parseFloat(item.precoUnitario || item.price || 0) * parseInt(item.quantidade || item.quantity || 1, 10),
+          0
+        )
+        .toFixed(2)
+    )
+    const subtotal = calculatedSubtotal > 0 ? calculatedSubtotal : parseFloat(valorSubtotal || 0)
     const frete = parseFloat(valorFrete || 0)
     const desconto = parseFloat(valorDescontoCupons || 0)
-    const total = parseFloat(valorTotal || 0)
+    const expectedRemaining = Number(Math.max(0, subtotal + frete - desconto).toFixed(2))
+    const total = valorTotal !== undefined ? parseFloat(valorTotal) : expectedRemaining
 
-    // Inicia transação no PostgreSQL
+    // 2. Validação dos cartões de crédito (RN0034: mínimo R$ 10,00 por cartão em múltiplos cartões)
+    const cardsList: any[] = Array.isArray(pagamentosCartoes) ? pagamentosCartoes : []
+    const couponsList: any[] = Array.isArray(cuponsUtilizados) ? cuponsUtilizados : []
+
+    if (cardsList.length > 1 && expectedRemaining > 0) {
+      for (let i = 0; i < cardsList.length; i++) {
+        const cardVal = parseFloat(cardsList[i].valor || 0)
+        if (cardVal < 10) {
+          res.status(400).json({
+            error: `Regra RN0034 violada: No pagamento com múltiplos cartões, o valor mínimo por cartão é de R$ 10,00 (Cartão ${i + 1} informado: R$ ${cardVal.toFixed(2)}).`
+          })
+          return
+        }
+      }
+
+      const cardsSum = Number(
+        cardsList.reduce((acc: number, c: any) => acc + parseFloat(c.valor || 0), 0).toFixed(2)
+      )
+      if (Math.abs(cardsSum - expectedRemaining) > 0.05) {
+        res.status(400).json({
+          error: `A soma dos cartões (R$ ${cardsSum.toFixed(2)}) não confere com o valor restante do pedido (R$ ${expectedRemaining.toFixed(2)}).`
+        })
+        return
+      }
+    } else if (cardsList.length === 1 && expectedRemaining > 0) {
+      const cardVal = parseFloat(cardsList[0].valor || 0)
+      // RN0035: Valor menor que R$ 10,00 no cartão só é permitido se houver cupom aplicado
+      if (cardVal < 10 && desconto <= 0 && couponsList.length === 0) {
+        res.status(400).json({
+          error: 'Regra RN0035 violada: O valor mínimo para pagamento com cartão de crédito sem cupom é de R$ 10,00.'
+        })
+        return
+      }
+    }
+
+    const orderCode = codigo || `PED-${Math.floor(1000 + Math.random() * 9000)}`
+    const orderStatus = status || 'EM PROCESSAMENTO'
+
+    // Garante existência da tabela 'pagamentos_pedido' para rastreabilidade completa no PostgreSQL
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS pagamentos_pedido (
+        id SERIAL PRIMARY KEY,
+        pedido_id INTEGER NOT NULL REFERENCES pedidos(id) ON DELETE CASCADE,
+        tipo_pagamento VARCHAR(50) NOT NULL,
+        bandeira VARCHAR(40),
+        cartao_final VARCHAR(10),
+        titular VARCHAR(150),
+        codigo_cupom VARCHAR(60),
+        valor NUMERIC(10, 2) NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `)
+
+    // Inicia transação ACID no PostgreSQL
     await client.query('BEGIN')
 
-    // 1. Insere o cabeçalho do pedido na tabela 'pedidos'
+    // 3. Verificação de Estoque Disponível no PostgreSQL (RN0031) antes de gravar o pedido
+    for (const item of itens) {
+      const itemQty = parseInt(item.quantidade || item.quantity || 1, 10)
+      const prodRef = String(item.produtoId || item.productId || '')
+      if (prodRef) {
+        const stockCheck = await client.query(
+          `SELECT id, nome, estoque FROM produtos WHERE id::text = $1 OR codigo = $1 LIMIT 1`,
+          [prodRef]
+        )
+        if (stockCheck.rows.length > 0) {
+          const currentStock = Number(stockCheck.rows[0].estoque || 0)
+          if (currentStock < itemQty) {
+            await client.query('ROLLBACK')
+            res.status(400).json({
+              error: `Estoque insuficiente para "${stockCheck.rows[0].nome}". Disponível: ${currentStock} un., solicitado: ${itemQty} un.`
+            })
+            return
+          }
+        }
+      }
+    }
+
+    // 4. Insere o cabeçalho do pedido na tabela 'pedidos'
     const insertOrderSql = `
       INSERT INTO pedidos (
         codigo,
@@ -82,7 +171,7 @@ export const createOrder = async (req: Request, res: Response): Promise<void> =>
     const createdOrder = orderResult.rows[0]
     const orderId = createdOrder.id
 
-    // 2. Insere os itens na tabela 'itens_pedido'
+    // 5. Insere os itens na tabela 'itens_pedido' e realiza a baixa de estoque em 'produtos'
     const insertItemSql = `
       INSERT INTO itens_pedido (
         pedido_id,
@@ -99,11 +188,12 @@ export const createOrder = async (req: Request, res: Response): Promise<void> =>
     for (const item of itens) {
       const itemPrice = parseFloat(item.precoUnitario || item.price || 0)
       const itemQty = parseInt(item.quantidade || item.quantity || 1, 10)
-      const itemSubtotal = parseFloat(item.subtotal || (itemPrice * itemQty))
+      const itemSubtotal = Number((itemPrice * itemQty).toFixed(2))
+      const prodRef = String(item.produtoId || item.productId || '')
 
       const itemRes = await client.query(insertItemSql, [
         orderId,
-        String(item.produtoId || item.productId || ''),
+        prodRef,
         item.nomeProduto || item.name || '',
         itemQty,
         itemPrice,
@@ -111,20 +201,47 @@ export const createOrder = async (req: Request, res: Response): Promise<void> =>
       ])
       createdItems.push(itemRes.rows[0])
 
-      // Opcional: Atualiza o estoque do produto decrementando a quantidade comprada
-      if (item.produtoId || item.productId) {
-        try {
-          await client.query(
-            `UPDATE produtos SET estoque = GREATEST(0, estoque - $1) WHERE id = $2 OR codigo = $3`,
-            [itemQty, parseInt(item.produtoId || 0, 10) || null, String(item.produtoId || '')]
-          )
-        } catch {
-          // Ignora se id não for numérico
-        }
+      // Baixa o estoque do produto vendido
+      if (prodRef) {
+        await client.query(
+          `UPDATE produtos SET estoque = GREATEST(0, estoque - $1) WHERE id::text = $2 OR codigo = $2`,
+          [itemQty, prodRef]
+        )
       }
     }
 
-    // Confirma a transação
+    // 6. Grava cada pagamento individualmente na tabela 'pagamentos_pedido' (Cartões + Cupons)
+    for (const c of cardsList) {
+      await client.query(
+        `INSERT INTO pagamentos_pedido (pedido_id, tipo_pagamento, bandeira, cartao_final, titular, valor)
+         VALUES ($1, 'CARTAO_CREDITO', $2, $3, $4, $5)`,
+        [orderId, c.bandeira || 'Visa', c.finalCartao || '', c.titular || '', parseFloat(c.valor || 0)]
+      )
+    }
+
+    for (const cup of couponsList) {
+      await client.query(
+        `INSERT INTO pagamentos_pedido (pedido_id, tipo_pagamento, codigo_cupom, valor)
+         VALUES ($1, $2, $3, $4)`,
+        [
+          orderId,
+          cup.tipo === 'Troca' ? 'CUPOM_TROCA' : 'CUPOM_PROMOCIONAL',
+          cup.codigo || '',
+          parseFloat(cup.valor || 0)
+        ]
+      )
+    }
+
+    // Caso tenha pago via Pix ou Boleto sem lista de cartões
+    if (cardsList.length === 0 && total > 0) {
+      await client.query(
+        `INSERT INTO pagamentos_pedido (pedido_id, tipo_pagamento, valor)
+         VALUES ($1, $2, $3)`,
+        [orderId, formaPagamento || 'OUTRO', total]
+      )
+    }
+
+    // Confirma a transação ACID
     await client.query('COMMIT')
 
     res.status(201).json({

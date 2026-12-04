@@ -15,13 +15,14 @@ export const OrderDetail = () => {
   const { id } = useParams<{ id: string }>()
   const [order, setOrder] = useState<Order | null>(null)
   const [loading, setLoading] = useState(false)
-  
+
   // Exchange Request State
   const [isExchangeModalOpen, setIsExchangeModalOpen] = useState(false)
   const [selectedProduct, setSelectedProduct] = useState('')
   const [exchangeReason, setExchangeReason] = useState('')
+  const [exchangeQuantity, setExchangeQuantity] = useState(1)
 
-    useEffect(() => {
+  useEffect(() => {
     if (!id) return
     setLoading(true)
     getOrderById(id)
@@ -71,6 +72,10 @@ export const OrderDetail = () => {
     }))
   }, [order])
 
+    const selectedItemObj = useMemo(() => {
+    return order?.items?.find((i) => i.name === selectedProduct) || null
+  }, [order, selectedProduct])
+
   useEffect(() => {
     if (productOptions.length > 0) {
       setSelectedProduct(productOptions[0].value)
@@ -103,16 +108,18 @@ export const OrderDetail = () => {
       return
     }
 
-    try {
-      const itemSelected = order.items.find(i => i.name === selectedProduct)
-      const itemPrice = itemSelected ? (itemSelected.price * itemSelected.quantity) : 0
+      try {
+      const itemSelected = order.items.find((i) => i.name === selectedProduct)
+      const maxQty = itemSelected?.quantity || 1
+      const qtyToExchange = Math.max(1, Math.min(exchangeQuantity, maxQty))
+      const itemPrice = itemSelected ? Number((itemSelected.price * qtyToExchange).toFixed(2)) : 0
 
       await createExchange({
         pedidoId: order.id,
         pedidoCodigo: (order as any).code || order.id,
         clienteId: order.customerId || 1,
         clienteNome: order.customerName || 'Cliente',
-        produtoNome: selectedProduct,
+        produtoNome: `${selectedProduct} (${qtyToExchange} un.)`,
         valorTroca: itemPrice,
         motivo: exchangeReason
       })
@@ -129,15 +136,15 @@ export const OrderDetail = () => {
 
   return (
     <div className="flex flex-col gap-6 text-left max-w-4xl mx-auto w-full">
-      <Breadcrumb 
+      <Breadcrumb
         items={[
           { label: 'Pedidos', path: '/pedidos' },
           { label: `Detalhes de ${order.id}` }
-        ]} 
+        ]}
       />
 
-      <Link 
-        to="/pedidos" 
+      <Link
+        to="/pedidos"
         className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 hover:text-slate-300 uppercase tracking-widest transition-colors mb-2"
       >
         <ArrowLeft className="w-3.5 h-3.5" />
@@ -154,9 +161,9 @@ export const OrderDetail = () => {
 
         <div className="flex flex-wrap gap-2">
           {(order.status === 'EM PROCESSAMENTO' || (order.status as any) === 'EM ABERTO') && (
-            <Button 
+            <Button
               onClick={handleCancelOrder}
-              variant="danger" 
+              variant="danger"
               className="gap-2 text-xs font-bold"
             >
               <XCircle className="w-3.5 h-3.5" />
@@ -165,7 +172,7 @@ export const OrderDetail = () => {
           )}
 
           {(order.status === 'EM TRANSPORTE' || (order.status as any) === 'EM TRÂNSITO') && (
-            <Button 
+            <Button
               onClick={handleConfirmReceipt}
               className="gap-2 text-xs font-bold bg-emerald-600 border-emerald-700 hover:bg-emerald-500 text-white"
             >
@@ -175,9 +182,9 @@ export const OrderDetail = () => {
           )}
 
           {order.status === 'ENTREGUE' && (
-            <Button 
+            <Button
               onClick={() => setIsExchangeModalOpen(true)}
-              variant="outline" 
+              variant="outline"
               className="gap-2 text-xs font-bold border-indigo-500/30 text-indigo-400 bg-indigo-500/5 hover:bg-indigo-500/10"
             >
               <RefreshCcw className="w-3.5 h-3.5" />
@@ -195,7 +202,7 @@ export const OrderDetail = () => {
               <Receipt className="w-4.5 h-4.5 text-indigo-400" />
               Peças Adquiridas
             </h3>
-            
+
             <div className="divide-y divide-slate-800">
               {order.items && order.items.map((item, idx) => (
                 <div key={idx} className="py-4.5 flex justify-between items-center text-xs">
@@ -280,12 +287,44 @@ export const OrderDetail = () => {
             Selecione qual item do pedido deseja devolver e insira o motivo. A solicitação será analisada na central administrativa.
           </p>
 
-          <Select
+                    <Select
             label="Escolha a Peça"
             value={selectedProduct}
-            onChange={(e) => setSelectedProduct(e.target.value)}
+            onChange={(e) => {
+              setSelectedProduct(e.target.value)
+              setExchangeQuantity(1)
+            }}
             options={productOptions}
           />
+
+          {selectedItemObj && (
+            <div className="grid grid-cols-2 gap-3 items-end bg-slate-950/60 border border-slate-800 p-3 rounded-xl">
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-bold text-slate-400">
+                  Quantidade para Troca (Máx: {selectedItemObj.quantity})
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={selectedItemObj.quantity}
+                  value={exchangeQuantity}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value, 10) || 1
+                    setExchangeQuantity(Math.max(1, Math.min(val, selectedItemObj.quantity)))
+                  }}
+                  className="w-full bg-slate-900 border border-slate-800 focus:border-indigo-500 text-white px-3 py-2 rounded-lg text-sm font-mono focus:outline-none"
+                />
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] text-slate-400 uppercase font-bold block">
+                  Valor do Cupom de Troca
+                </span>
+                <span className="text-base font-black text-emerald-400 font-mono">
+                  R$ {(selectedItemObj.price * exchangeQuantity).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+            </div>
+          )}
 
           <Input
             label="Motivo da Troca / Devolução"

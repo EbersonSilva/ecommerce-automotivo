@@ -7,8 +7,9 @@ import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
 import { Select } from '../../components/ui/Select'
 import { Modal } from '../../components/ui/Modal'
-import { Plus, Eye, Edit2, ToggleLeft, ToggleRight, RefreshCw } from 'lucide-react'
+import { Plus, Eye, Edit2, ToggleLeft, ToggleRight, RefreshCw, Ticket } from 'lucide-react'
 import { getCustomers, updateCustomerStatus } from '../../services/customerService'
+import { createCustomerCoupon } from '../../services/couponService'
 
 /**
  * ==============================================================================
@@ -31,6 +32,35 @@ export const Customers = () => {
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [targetCustomer, setTargetCustomer] = useState<Customer | null>(null)
 
+  // Estado do Modal para Emissão Manual de Cupom de Troca pelo Administrador
+  const [couponModalCustomer, setCouponModalCustomer] = useState<Customer | null>(null)
+  const [newCouponValue, setNewCouponValue] = useState('100')
+  const [creatingCoupon, setCreatingCoupon] = useState(false)
+
+  const handleEmitExchangeCoupon = async () => {
+    if (!couponModalCustomer) return
+    const val = parseFloat(newCouponValue)
+    if (!val || val <= 0) {
+      alert('Informe um valor válido maior que zero para o cupom.')
+      return
+    }
+    try {
+      setCreatingCoupon(true)
+      const code = `TROCA-${Math.floor(1000 + Math.random() * 9000)}`
+      await createCustomerCoupon(couponModalCustomer.id, {
+        code,
+        type: 'Troca',
+        value: val,
+        description: `Cupom de troca emitido pela administração para ${couponModalCustomer.name}`
+      })
+      alert(`Cupom de troca ${code} (R$ ${val.toFixed(2)}) emitido com sucesso para ${couponModalCustomer.name}!`)
+      setCouponModalCustomer(null)
+    } catch (err: any) {
+      alert(err.message || 'Erro ao emitir cupom de troca.')
+    } finally {
+      setCreatingCoupon(false)
+    }
+  }
   /**
    * FUNÇÃO: Carregar clientes da API (PostgreSQL)
   * Os dados desta tela sempre vêm do PostgreSQL.
@@ -57,11 +87,11 @@ export const Customers = () => {
   // Filtra os clientes dinamicamente conforme digitação ou seleção de status
   const filteredCustomers = useMemo(() => {
     return customers.filter((c) => {
-      const matchesSearch = 
+      const matchesSearch =
         c.name.toLowerCase().includes(search.toLowerCase()) ||
         c.cpf.includes(search) ||
         c.email.toLowerCase().includes(search.toLowerCase())
-      
+
       const matchesStatus = statusFilter === '' || c.status === statusFilter
 
       return matchesSearch && matchesStatus
@@ -191,11 +221,24 @@ export const Customers = () => {
                     <Edit2 className="w-3.5 h-3.5 text-indigo-400" />
                   </Button>
                 </Link>
-                <Button 
-                  onClick={() => openToggleModal(cust)} 
-                  variant="danger" 
-                  size="sm" 
-                  className="p-2" 
+                <Button
+                  onClick={() => {
+                    setCouponModalCustomer(cust)
+                    setNewCouponValue('100')
+                  }}
+                  variant="secondary"
+                  size="sm"
+                  className="p-2"
+                  title="Emitir Cupom de Troca"
+                >
+                  <Ticket className="w-3.5 h-3.5 text-amber-400" />
+                </Button>
+
+                <Button
+                  onClick={() => openToggleModal(cust)}
+                  variant="danger"
+                  size="sm"
+                  className="p-2"
                   title={cust.status === 'Ativo' ? 'Inativar Cliente' : 'Ativar Cliente'}
                 >
                   {cust.status === 'Ativo' ? (
@@ -237,11 +280,10 @@ export const Customers = () => {
               <button
                 key={p}
                 onClick={() => setCurrentPage(p)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  currentPage === p
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${currentPage === p
                     ? 'bg-indigo-500 text-white shadow-md'
                     : 'border border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
+                  }`}
               >
                 {p}
               </button>
@@ -268,9 +310,9 @@ export const Customers = () => {
         title="Confirmar Alteração de Status"
         footer={
           <div className="flex gap-2">
-            <Button 
-              variant="secondary" 
-              size="sm" 
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 setIsModalOpen(false)
                 setTargetCustomer(null)
@@ -278,8 +320,8 @@ export const Customers = () => {
             >
               Cancelar
             </Button>
-            <Button 
-              size="sm" 
+            <Button
+              size="sm"
               onClick={handleToggleStatus}
               variant={targetCustomer?.status === 'Ativo' ? 'danger' : 'primary'}
             >
@@ -294,6 +336,37 @@ export const Customers = () => {
             {targetCustomer?.status === 'Ativo' ? 'Inativo' : 'Ativo'}
           </strong>?
         </p>
+      </Modal>
+      {/* Modal para Emissão de Cupom de Troca pelo Administrador */}
+      <Modal
+        isOpen={Boolean(couponModalCustomer)}
+        onClose={() => setCouponModalCustomer(null)}
+        title="Emitir Cupom de Troca"
+        footer={
+          <div className="flex gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setCouponModalCustomer(null)}>
+              Cancelar
+            </Button>
+            <Button size="sm" onClick={handleEmitExchangeCoupon} disabled={creatingCoupon}>
+              {creatingCoupon ? 'Emitindo...' : 'Gerar Cupom de Troca'}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Emitir um novo <strong>Cupom de Troca</strong> ativo diretamente para o cliente{' '}
+            <strong>{couponModalCustomer?.name}</strong>:
+          </p>
+          <Input
+            label="Valor do Cupom (R$) *"
+            type="number"
+            step="0.01"
+            value={newCouponValue}
+            onChange={(e) => setNewCouponValue(e.target.value)}
+            placeholder="Ex: 100.00"
+          />
+        </div>
       </Modal>
     </div>
   )
