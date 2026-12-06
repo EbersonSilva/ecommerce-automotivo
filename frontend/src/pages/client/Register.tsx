@@ -226,7 +226,15 @@ export const Register: React.FC = () => {
       setModalMessage('Seu cadastro foi realizado com sucesso!')
       setShowSuccessModal(true)
 
-    } catch (err: any) {
+        } catch (err: any) {
+      const msg = String(err?.message || '')
+
+      // Se o backend respondeu erro de regra/duplicidade (ex: CPF ou e-mail já cadastrado), bloqueia na hora
+      if (msg && !msg.toLowerCase().includes('failed to fetch') && !msg.toLowerCase().includes('network')) {
+        alert(msg)
+        return
+      }
+
       console.warn('⚠️ Tentando fallback local para cadastro...', err)
 
       // Fallback local
